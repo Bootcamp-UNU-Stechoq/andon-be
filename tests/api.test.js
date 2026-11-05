@@ -138,7 +138,7 @@ describe('Refresh token', () => {
 
   it('user dinonaktifkan lalu refresh: 401 USER_INACTIVE', async () => {
     const created = await api.post('/api/v1/users').set(bearer(admin.token)).send({
-      name: 'Calon Nonaktif', email: 'nonaktif@contoh.id', password: PASSWORD, roleId: 2, machineIds: [],
+      nik: '20001', name: 'Calon Nonaktif', email: 'nonaktif@contoh.id', password: PASSWORD, roleId: 2, machineIds: [],
     });
     expect(created.status).toBe(201);
     const session = await login('nonaktif@contoh.id');
@@ -149,6 +149,27 @@ describe('Refresh token', () => {
     const res = await api.post('/api/v1/auth/refresh').set('Cookie', session.cookie);
     expect(res.status).toBe(401);
     expect(res.body.error.code).toBe('USER_INACTIVE');
+
+    // Access token yang belum kedaluwarsa juga langsung ditolak
+    const read = await api.get('/api/v1/items').set(bearer(session.token));
+    expect(read.status).toBe(401);
+    expect(read.body.error.code).toBe('USER_INACTIVE');
+  });
+
+  it('kata sandi diganti: refresh token lama dicabut, kata sandi baru bisa login', async () => {
+    const created = await api.post('/api/v1/users').set(bearer(admin.token)).send({
+      nik: '20002', name: 'Ganti Sandi', email: 'ganti@contoh.id', password: PASSWORD, roleId: 2,
+    });
+    expect(created.status).toBe(201);
+    const session = await login('ganti@contoh.id');
+
+    const changed = await api.patch(`/api/v1/users/${created.body.data.id}`).set(bearer(admin.token))
+      .send({ password: 'sandibaru123' });
+    expect(changed.status).toBe(200);
+
+    expect((await api.post('/api/v1/auth/refresh').set('Cookie', session.cookie)).status).toBe(401);
+    const relogin = await api.post('/api/v1/auth/login').send({ email: 'ganti@contoh.id', password: 'sandibaru123' });
+    expect(relogin.status).toBe(200);
   });
 });
 
@@ -170,6 +191,13 @@ describe('Hak akses', () => {
   it('Display boleh GET /machines (andon:read) tetapi tidak boleh GET /items', async () => {
     expect((await api.get('/api/v1/machines').set(bearer(display.token))).status).toBe(200);
     expect((await api.get('/api/v1/items').set(bearer(display.token))).status).toBe(403);
+  });
+
+  it('daftar pengguna butuh user:read: Operator dan Supervisor 403, Admin 200', async () => {
+    const supervisor = await login('supervisor@contoh.id');
+    expect((await api.get('/api/v1/users').set(bearer(operator.token))).status).toBe(403);
+    expect((await api.get('/api/v1/users/1').set(bearer(supervisor.token))).status).toBe(403);
+    expect((await api.get('/api/v1/users').set(bearer(admin.token))).status).toBe(200);
   });
 
   it('DELETE ditolak 405: masterdata dinonaktifkan, bukan dihapus', async () => {
@@ -194,6 +222,21 @@ describe('Filter baris work order', () => {
     expect(res.body.error.code).toBe('NOT_FOUND');
   });
 
+  it('mengganti nama peran Operator tidak membuka work order semua mesin', async () => {
+    const rename = (name) => api.patch('/api/v1/roles/3').set(bearer(admin.token)).send({ name });
+    expect((await rename('Operator Line A')).status).toBe(200);
+    try {
+      // Token lama (nama peran lama) dan token baru sama-sama tetap dibatasi
+      for (const token of [operator.token, (await login('operator@contoh.id')).token]) {
+        const res = await api.get('/api/v1/work-orders').set(bearer(token));
+        expect(res.status).toBe(200);
+        expect(res.body.data.map((row) => row.machineId).sort()).toEqual([1, 1, 2]);
+      }
+    } finally {
+      await rename('Operator');
+    }
+  });
+
   it('Supervisor boleh memfilter dengan machineId dan status', async () => {
     const supervisor = await login('supervisor@contoh.id');
     const res = await api.get('/api/v1/work-orders?machineId=1&status=APPROVED').set(bearer(supervisor.token));
@@ -215,6 +258,7 @@ describe('Masterdata', () => {
     expect(res.body.data).not.toHaveProperty('passwordHash');
     expect(res.body.data).not.toHaveProperty('password');
     expect(res.body.data.machineIds).toEqual([1, 2]);
+    expect(res.body.data.nik).toBe('10003');
   });
 
   it('shift 21:00–23:00 saat ada 22:00–06:00: 409 SHIFT_OVERLAP', async () => {
@@ -261,10 +305,11 @@ describe('Masterdata', () => {
       ['/machines', { code: 'mc-01', name: 'X', line: 'L' }, 400], // awalan harus MC- (huruf besar)
       ['/machines', { code: 'MC-01', name: 'X', line: 'L' }, 'MACHINE_CODE_TAKEN'],
       ['/items', { partNumber: 'p-001', partName: 'X', plannedCtSec: 1 }, 'ITEM_PART_NUMBER_TAKEN'],
-      ['/abnormalities', { code: 'AB-01', name: 'X' }, 'ABNORMALITY_CODE_TAKEN'],
-      ['/production-setups', { code: 'ST-01', name: 'X' }, 'PRODUCTION_SETUP_CODE_TAKEN'],
-      ['/defects', { code: 'DF-01', name: 'X' }, 'DEFECT_CODE_TAKEN'],
-      ['/users', { name: 'X', email: 'ADMIN@contoh.id', password: PASSWORD, roleId: 1 }, 'USER_EMAIL_TAKEN'],
+      ['/abnormalities', { code: 'AB-01', name: 'X', causeGroup: 'MAN' }, 'ABNORMALITY_CODE_TAKEN'],
+      ['/production-setups', { code: 'ST-01', name: 'X', standardMinutes: 5 }, 'PRODUCTION_SETUP_CODE_TAKEN'],
+      ['/defects', { code: 'DF-01', name: 'X', action: 'SCRAP' }, 'DEFECT_CODE_TAKEN'],
+      ['/users', { nik: '29999', name: 'X', email: 'ADMIN@contoh.id', password: PASSWORD, roleId: 1 }, 'USER_EMAIL_TAKEN'],
+      ['/users', { nik: '10001', name: 'X', email: 'baru@contoh.id', password: PASSWORD, roleId: 1 }, 'USER_NIK_TAKEN'],
     ];
     for (const [path, body, expected] of cases) {
       const res = await api.post(`/api/v1${path}`).set(bearer(admin.token)).send(body);
@@ -281,10 +326,10 @@ describe('Masterdata', () => {
 
   it('pengguna baru: email disimpan huruf kecil, mesin tersimpan, bisa login', async () => {
     const res = await api.post('/api/v1/users').set(bearer(admin.token)).send({
-      name: 'Operator Baru', email: 'Op.Baru@Contoh.id', password: PASSWORD, roleId: 3, machineIds: [3],
+      nik: 'op-0042', name: 'Operator Baru', email: 'Op.Baru@Contoh.id', password: PASSWORD, roleId: 3, machineIds: [3],
     });
     expect(res.status).toBe(201);
-    expect(res.body.data).toMatchObject({ email: 'op.baru@contoh.id', machineIds: [3] });
+    expect(res.body.data).toMatchObject({ nik: 'OP-0042', email: 'op.baru@contoh.id', machineIds: [3] });
     await login('op.baru@contoh.id');
   });
 
@@ -296,7 +341,7 @@ describe('Masterdata', () => {
 
   it('peran atau mesin yang tidak ada: 400 dengan path field', async () => {
     const res = await api.post('/api/v1/users').set(bearer(admin.token)).send({
-      name: 'X', email: 'x@contoh.id', password: PASSWORD, roleId: 99, machineIds: [99],
+      nik: '29998', name: 'X', email: 'x@contoh.id', password: PASSWORD, roleId: 99, machineIds: [99],
     });
     expect(res.status).toBe(400);
     expect(res.body.error.details.map((issue) => issue.path[0])).toEqual(['roleId', 'machineIds']);
@@ -305,6 +350,69 @@ describe('Masterdata', () => {
   it('ID bukan angka: 400, data tidak ada: 404', async () => {
     expect((await api.get('/api/v1/items/abc').set(bearer(admin.token))).status).toBe(400);
     expect((await api.get('/api/v1/items/9999').set(bearer(admin.token))).status).toBe(404);
+  });
+});
+
+describe('Aturan masterdata per entitas', () => {
+  it('mesin menyimpan daftar item (machine_items)', async () => {
+    const seeded = await api.get('/api/v1/machines/1').set(bearer(admin.token));
+    expect(seeded.body.data.itemIds).toEqual([1, 2]);
+
+    const created = await api.post('/api/v1/machines').set(bearer(admin.token))
+      .send({ code: 'MC-50', name: 'Press 50', line: 'Line C', itemIds: [3, 1, 3] });
+    expect(created.status).toBe(201);
+    expect(created.body.data.itemIds).toEqual([1, 3]);
+
+    // PATCH sebagian field tidak menghapus daftar item
+    const renamed = await api.patch(`/api/v1/machines/${created.body.data.id}`).set(bearer(admin.token))
+      .send({ name: 'Press 50 Baru' });
+    expect(renamed.body.data.itemIds).toEqual([1, 3]);
+
+    const missing = await api.post('/api/v1/machines').set(bearer(admin.token))
+      .send({ code: 'MC-51', name: 'X', line: 'L', itemIds: [999] });
+    expect(missing.status).toBe(400);
+    expect(missing.body.error.details[0].path).toEqual(['itemIds']);
+  });
+
+  it('abnormality: kelompok penyebab dari daftar tetap', async () => {
+    const bad = await api.post('/api/v1/abnormalities').set(bearer(admin.token))
+      .send({ code: 'AB-50', name: 'Hujan', causeGroup: 'CUACA' });
+    expect(bad.status).toBe(400);
+    expect(bad.body.error.details[0].path).toEqual(['causeGroup']);
+
+    const ok = await api.post('/api/v1/abnormalities').set(bearer(admin.token))
+      .send({ code: 'AB-50', name: 'Operator belum terlatih', causeGroup: 'MAN' });
+    expect(ok.status).toBe(201);
+    expect(ok.body.data.causeGroup).toBe('MAN');
+  });
+
+  it('defect: tindakan dari daftar tetap', async () => {
+    const bad = await api.post('/api/v1/defects').set(bearer(admin.token))
+      .send({ code: 'DF-50', name: 'Gores', action: 'BUANG' });
+    expect(bad.status).toBe(400);
+    expect(bad.body.error.details[0].path).toEqual(['action']);
+
+    const seeded = await api.get('/api/v1/defects/2').set(bearer(operator.token));
+    expect(seeded.body.data.action).toBe('REWORK');
+  });
+
+  it('setup produksi: waktu standar > 0', async () => {
+    for (const standardMinutes of [0, -5, 2.5]) {
+      const res = await api.post('/api/v1/production-setups').set(bearer(admin.token))
+        .send({ code: 'ST-50', name: 'Ganti nozzle', standardMinutes });
+      expect(res.status, String(standardMinutes)).toBe(400);
+      expect(res.body.error.details[0].path).toEqual(['standardMinutes']);
+    }
+    const ok = await api.post('/api/v1/production-setups').set(bearer(admin.token))
+      .send({ code: 'ST-50', name: 'Ganti nozzle', standardMinutes: 20 });
+    expect(ok.status).toBe(201);
+  });
+
+  it('pengguna: NIK wajib dan hanya huruf, angka, tanda -', async () => {
+    const res = await api.post('/api/v1/users').set(bearer(admin.token))
+      .send({ nik: '12 34', name: 'X', email: 'nik@contoh.id', password: PASSWORD, roleId: 3 });
+    expect(res.status).toBe(400);
+    expect(res.body.error.details[0].path).toEqual(['nik']);
   });
 });
 

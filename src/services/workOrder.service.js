@@ -7,6 +7,10 @@ import { AppError, parsePagination } from '../utils/helpers.js';
 //
 // Data milik siapa ditentukan dari token yang sudah diverifikasi server
 // (actor.sub), bukan dari parameter yang dikirim klien.
+//
+// Yang menentukan adalah izin workorder:read_all, bukan nama peran. Dengan
+// begitu mengganti nama peran Operator atau membuat peran baru tidak
+// membuka work order semua mesin secara tidak sengaja.
 
 const include = [
   { model: Machine, as: 'machine', attributes: ['id', 'code', 'name'] },
@@ -19,18 +23,18 @@ const present = (row) => {
   return json;
 };
 
-/** Filter mesin sesuai peran. Operator selalu dibatasi ke mesinnya. */
-async function machineScope(actor, requestedMachineId) {
-  if (actor.role === 'Operator') {
-    // ?machineId dari klien diabaikan untuk Operator
+/** Filter mesin sesuai izin. Tanpa workorder:read_all, dibatasi ke mesin yang dipegang. */
+async function machineScope(actor, permissions, requestedMachineId) {
+  if (!permissions.has('workorder:read_all')) {
+    // ?machineId dari klien diabaikan
     return { machineId: await userRepo.findMachineIds(actor.sub) };
   }
   return requestedMachineId ? { machineId: Number(requestedMachineId) || 0 } : {};
 }
 
-export async function list(actor, query = {}) {
+export async function list(actor, permissions, query = {}) {
   const pagination = parsePagination(query);
-  const where = await machineScope(actor, query.machineId);
+  const where = await machineScope(actor, permissions, query.machineId);
   if (query.status) where.status = String(query.status);
 
   const { rows, count } = await WorkOrder.findAndCountAll({
@@ -43,8 +47,8 @@ export async function list(actor, query = {}) {
   return { rows: rows.map(present), meta: { page: pagination.page, limit: pagination.limit, total: count } };
 }
 
-export async function getById(actor, id) {
-  const where = { id, ...(await machineScope(actor)) };
+export async function getById(actor, permissions, id) {
+  const where = { id, ...(await machineScope(actor, permissions)) };
   const row = await WorkOrder.findOne({ where, include });
   // Work order mesin lain dijawab 404, bukan 403, agar keberadaannya tidak bocor
   if (!row) throw new AppError(404, 'NOT_FOUND', 'Work order tidak ditemukan');

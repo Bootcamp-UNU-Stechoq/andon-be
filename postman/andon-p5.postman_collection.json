@@ -294,6 +294,39 @@
           }
         },
         {
+          "name": "Operator GET /users ditolak 403 (butuh user:read)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 403', () => pm.response.to.have.status(403));",
+                  "pm.test('kode FORBIDDEN', () => pm.expect(pm.response.json().error.code).to.eql('FORBIDDEN'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_operator}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/users",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users"
+              ]
+            }
+          }
+        },
+        {
           "name": "Work order Operator (machineId diabaikan)",
           "event": [
             {
@@ -831,7 +864,7 @@
                 "url": "{{baseUrl}}/machines",
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"code\": \"MC-{{$timestamp}}\",\n  \"name\": \"Mesin Uji\",\n  \"line\": \"Line Z\"\n}",
+                  "raw": "{\n  \"code\": \"MC-{{$timestamp}}\",\n  \"name\": \"Mesin Uji\",\n  \"line\": \"Line Z\",\n  \"itemIds\": [\n    1,\n    2\n  ]\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -996,7 +1029,7 @@
                 "url": "{{baseUrl}}/items",
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"partNumber\": \"P-{{$timestamp}}\",\n  \"partName\": \"Part Uji\",\n  \"plannedCtSec\": 20\n}",
+                  "raw": "{\n  \"partNumber\": \"P-{{$timestamp}}-{{$randomInt}}\",\n  \"partName\": \"Part Uji\",\n  \"plannedCtSec\": 20\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -1161,7 +1194,7 @@
                 "url": "{{baseUrl}}/abnormalities",
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"code\": \"AB-{{$timestamp}}\",\n  \"name\": \"Abnormality Uji\"\n}",
+                  "raw": "{\n  \"code\": \"AB-{{$timestamp}}\",\n  \"name\": \"Abnormality Uji\",\n  \"causeGroup\": \"MACHINE\"\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -1326,7 +1359,7 @@
                 "url": "{{baseUrl}}/production-setups",
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"code\": \"ST-{{$timestamp}}\",\n  \"name\": \"Setup Uji\"\n}",
+                  "raw": "{\n  \"code\": \"ST-{{$timestamp}}\",\n  \"name\": \"Setup Uji\",\n  \"standardMinutes\": 30\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -1491,7 +1524,7 @@
                 "url": "{{baseUrl}}/defects",
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"code\": \"DF-{{$timestamp}}\",\n  \"name\": \"Defect Uji\"\n}",
+                  "raw": "{\n  \"code\": \"DF-{{$timestamp}}\",\n  \"name\": \"Defect Uji\",\n  \"action\": \"SCRAP\"\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -1821,7 +1854,7 @@
                 "url": "{{baseUrl}}/users",
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"name\": \"Pengguna Uji\",\n  \"email\": \"uji{{$timestamp}}@contoh.id\",\n  \"password\": \"password123\",\n  \"roleId\": 3,\n  \"machineIds\": [\n    1\n  ]\n}",
+                  "raw": "{\n  \"nik\": \"U-{{$timestamp}}\",\n  \"name\": \"Pengguna Uji\",\n  \"email\": \"uji{{$timestamp}}@contoh.id\",\n  \"password\": \"password123\",\n  \"roleId\": 3,\n  \"machineIds\": [\n    1\n  ]\n}",
                   "options": {
                     "raw": {
                       "language": "json"

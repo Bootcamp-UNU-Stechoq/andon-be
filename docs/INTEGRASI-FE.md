@@ -20,10 +20,14 @@ Socket.IO (`/production`, `/andon`), sesi shift, dan laporan belum ada di BE ini
 | Refresh token | Tidak ada | Cookie httpOnly `refresh_token` + `POST /auth/refresh`, `/auth/logout` | Opsional, lihat patch 2 |
 | CORS | Tanpa credentials | `credentials: true` untuk origin di `CORS_ORIGIN` | Tidak ada; request tanpa cookie tetap diterima |
 | `GET /auth/me` | `permissions` (usulan) | Dikirim | FE memakai izin dari BE, bukan `config/permissions.js` |
+| Izin tambahan | - | `workorder:read_all` (Admin, Supervisor), `user:read` (Admin) | Cadangan `config/permissions.js` di FE belum memuatnya; tidak masalah selama `/auth/me` dipakai |
+| Pengguna dinonaktifkan | - | Request berikutnya `401 USER_INACTIVE` walau token belum habis | **Perlu 1 baris**, lihat patch 1 |
+| Field masterdata baru | - | Pengguna `nik`; mesin `itemIds`; abnormality `causeGroup`; defect `action`; setup produksi `standardMinutes`. Semua wajib saat buat | Form FE untuk entitas ini perlu field tambahan |
+| `GET /users` | `masterdata:read` | `user:read` (bawaan hanya Admin) | Menu Pengguna sebaiknya memakai `user:read` |
 | 409 di form | Kode → field di halaman | Kode sama dengan `CONFLICT_FIELDS` tiap halaman | Tidak ada |
 | `/roles` | Hanya dibaca | Bisa diubah Admin (`PATCH`), `409 ROLE_IN_USE` | Tidak ada |
 
-Kode 409 per entitas: `SHIFT_NAME_TAKEN`, `SHIFT_OVERLAP`, `MACHINE_CODE_TAKEN`, `ITEM_PART_NUMBER_TAKEN`, `ABNORMALITY_CODE_TAKEN`, `PRODUCTION_SETUP_CODE_TAKEN`, `DEFECT_CODE_TAKEN`, `USER_EMAIL_TAKEN`, `ROLE_NAME_TAKEN`, `ROLE_IN_USE`.
+Kode 409 per entitas: `SHIFT_NAME_TAKEN`, `SHIFT_OVERLAP`, `MACHINE_CODE_TAKEN`, `ITEM_PART_NUMBER_TAKEN`, `ABNORMALITY_CODE_TAKEN`, `PRODUCTION_SETUP_CODE_TAKEN`, `DEFECT_CODE_TAKEN`, `USER_NIK_TAKEN`, `USER_EMAIL_TAKEN`, `ROLE_NAME_TAKEN`, `ROLE_IN_USE`.
 
 ## Patch 1 (wajib): token habis diarahkan ke login
 
@@ -36,8 +40,10 @@ Tanpa ini, setelah token habis FE menampilkan error di setiap halaman alih-alih 
 const SESSION_ENDED = ['UNAUTHENTICATED', 'TOKEN_INVALID']
 
 // Sesudah
-const SESSION_ENDED = ['UNAUTHENTICATED', 'TOKEN_INVALID', 'TOKEN_EXPIRED']
+const SESSION_ENDED = ['UNAUTHENTICATED', 'TOKEN_INVALID', 'TOKEN_EXPIRED', 'USER_INACTIVE']
 ```
+
+`USER_INACTIVE` dikirim bila akun dinonaktifkan admin saat pengguna masih login.
 
 Sudah diuji di peramban: dengan `ACCESS_TOKEN_TTL=5s`, setelah 5 detik FE pindah ke `/login?redirect=...` dan menampilkan "Sesi berakhir, silakan masuk lagi".
 

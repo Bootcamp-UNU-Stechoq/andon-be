@@ -68,6 +68,11 @@ export async function rotate(presented, userAgent) {
   return result;
 }
 
+/** Cabut semua sesi seorang pengguna, misalnya setelah kata sandinya diganti. */
+export async function revokeAllForUser(userId, { transaction } = {}) {
+  await RefreshToken.update({ revokedAt: new Date() }, { where: { userId, revokedAt: null }, transaction });
+}
+
 /** Logout: cabut seluruh keluarga token milik login ini. */
 export async function revokeFamily(presented) {
   const row = await RefreshToken.findOne({ where: { tokenHash: sha256(presented) } });

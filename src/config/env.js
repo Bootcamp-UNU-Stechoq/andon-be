@@ -2,7 +2,8 @@ import 'dotenv/config';
 
 // Semua variabel lingkungan dibaca di satu tempat. Bila ada yang wajib
 // belum diisi, server berhenti saat menyala, bukan saat request pertama.
-const isTest = process.env.NODE_ENV === 'test';
+const env = process.env.NODE_ENV ?? 'development';
+const isTest = env === 'test';
 const databaseUrl = isTest ? process.env.DATABASE_URL_TEST : process.env.DATABASE_URL;
 
 const required = {
@@ -15,13 +16,15 @@ if (missing.length > 0) {
 }
 
 const config = {
-  env: process.env.NODE_ENV ?? 'development',
+  env,
   port: Number(process.env.PORT) || 3000,
   databaseUrl,
   jwtAccessSecret: process.env.JWT_ACCESS_SECRET,
   accessTokenTtl: process.env.ACCESS_TOKEN_TTL || '15m',
   refreshTokenTtlDays: Number(process.env.REFRESH_TOKEN_TTL_DAYS) || 7,
-  cookieSecure: process.env.COOKIE_SECURE === 'true',
+  // Bawaan: Secure di produksi/staging (HTTPS), tidak di laptop (http://localhost).
+  // COOKIE_SECURE=true|false menimpa bawaan ini.
+  cookieSecure: process.env.COOKIE_SECURE ? process.env.COOKIE_SECURE === 'true' : env === 'production',
   // CORS dengan credentials wajib menyebut origin satu per satu; '*' ditolak peramban
   corsOrigins: (process.env.CORS_ORIGIN || 'http://localhost:5173')
     .split(',')

@@ -52,6 +52,7 @@ components:
         code: { type: string, example: MC-04 }
         name: { type: string, example: Press 04 }
         line: { type: string, example: Line B }
+        itemIds: { type: array, items: { type: integer }, example: [1, 2], description: 'Item yang boleh diproduksi di mesin ini (machine_items). Bawaan [] saat buat; saat ubah boleh tidak dikirim' }
         isActive: { type: boolean, default: true }
     Item:
       type: object
@@ -70,6 +71,27 @@ components:
         code: { type: string, example: AB-05, description: 'Awalan: AB- (abnormality), ST- (setup produksi), DF- (defect)' }
         name: { type: string }
         isActive: { type: boolean, default: true }
+    Abnormality:
+      allOf:
+        - { $ref: '#/components/schemas/CodeName' }
+        - type: object
+          required: [causeGroup]
+          properties:
+            causeGroup: { type: string, enum: [MAN, MACHINE, MATERIAL, METHOD, ENVIRONMENT], description: Kelompok penyebab (4M + 1E) }
+    ProductionSetup:
+      allOf:
+        - { $ref: '#/components/schemas/CodeName' }
+        - type: object
+          required: [standardMinutes]
+          properties:
+            standardMinutes: { type: integer, minimum: 1, example: 45, description: Waktu standar setup dalam menit }
+    Defect:
+      allOf:
+        - { $ref: '#/components/schemas/CodeName' }
+        - type: object
+          required: [action]
+          properties:
+            action: { type: string, enum: [REWORK, SCRAP], description: Tindakan atas part cacat }
     Role:
       type: object
       required: [name]
@@ -80,9 +102,10 @@ components:
         isActive: { type: boolean, default: true }
     User:
       type: object
-      required: [name, email, roleId]
+      required: [nik, name, email, roleId]
       properties:
         id: { type: integer, readOnly: true }
+        nik: { type: string, maxLength: 20, example: '10005', description: 'Nomor induk karyawan, unik. Huruf, angka, dan tanda -; disimpan huruf besar' }
         name: { type: string }
         email: { type: string, format: email }
         password: { type: string, writeOnly: true, minLength: 8, description: Wajib saat buat; saat ubah boleh tidak dikirim }
@@ -102,7 +125,7 @@ components:
         machine: { type: object, properties: { id: { type: integer }, code: { type: string }, name: { type: string } } }
         item: { type: object, properties: { id: { type: integer }, partNumber: { type: string }, partName: { type: string }, plannedCtSec: { type: number } } }
   responses:
-    Unauthorized: { description: 'Belum login (UNAUTHENTICATED), token rusak (TOKEN_INVALID), atau kedaluwarsa (TOKEN_EXPIRED)', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    Unauthorized: { description: 'Belum login (UNAUTHENTICATED), token rusak (TOKEN_INVALID), kedaluwarsa (TOKEN_EXPIRED), atau akun sudah dinonaktifkan (USER_INACTIVE)', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
     Forbidden: { description: Tidak punya izin (FORBIDDEN), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
     NotFound: { description: Data tidak ada (NOT_FOUND), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
     Invalid: { description: Body tidak valid (VALIDATION_ERROR), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
@@ -195,7 +218,7 @@ paths:
       tags: [Mesin]
       summary: Tambah mesin (masterdata:write)
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/Machine' } } } }
-      responses: { '201': { description: Dibuat }, '400': { $ref: '#/components/responses/Invalid' }, '403': { $ref: '#/components/responses/Forbidden' }, '409': { description: MACHINE_CODE_TAKEN } }
+      responses: { '201': { description: Dibuat }, '400': { description: 'VALIDATION_ERROR, termasuk itemIds berisi item yang tidak ada' }, '403': { $ref: '#/components/responses/Forbidden' }, '409': { description: MACHINE_CODE_TAKEN } }
   /machines/{id}:
     parameters: [{ $ref: '#/components/parameters/id' }]
     get: { tags: [Mesin], summary: Detail mesin, responses: { '200': { description: OK }, '404': { $ref: '#/components/responses/NotFound' } } }
@@ -230,36 +253,36 @@ paths:
     post:
       tags: [Abnormality]
       summary: Tambah abnormality (masterdata:write)
-      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CodeName' } } } }
-      responses: { '201': { description: Dibuat }, '409': { description: ABNORMALITY_CODE_TAKEN } }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/Abnormality' } } } }
+      responses: { '201': { description: Dibuat }, '400': { description: 'VALIDATION_ERROR, termasuk causeGroup di luar daftar' }, '409': { description: ABNORMALITY_CODE_TAKEN } }
   /abnormalities/{id}:
     parameters: [{ $ref: '#/components/parameters/id' }]
     get: { tags: [Abnormality], summary: Detail abnormality, responses: { '200': { description: OK } } }
-    patch: { tags: [Abnormality], summary: Ubah atau nonaktifkan abnormality, requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CodeName' } } } }, responses: { '200': { description: OK } } }
+    patch: { tags: [Abnormality], summary: Ubah atau nonaktifkan abnormality, requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/Abnormality' } } } }, responses: { '200': { description: OK } } }
 
   /production-setups:
     get: { tags: [Setup produksi], summary: Daftar setup produksi (masterdata:read), parameters: *listParams, responses: { '200': { description: OK } } }
     post:
       tags: [Setup produksi]
       summary: Tambah setup produksi (masterdata:write)
-      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CodeName' } } } }
-      responses: { '201': { description: Dibuat }, '409': { description: PRODUCTION_SETUP_CODE_TAKEN } }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ProductionSetup' } } } }
+      responses: { '201': { description: Dibuat }, '400': { description: 'VALIDATION_ERROR, termasuk standardMinutes ≤ 0' }, '409': { description: PRODUCTION_SETUP_CODE_TAKEN } }
   /production-setups/{id}:
     parameters: [{ $ref: '#/components/parameters/id' }]
     get: { tags: [Setup produksi], summary: Detail setup produksi, responses: { '200': { description: OK } } }
-    patch: { tags: [Setup produksi], summary: Ubah atau nonaktifkan setup produksi, requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CodeName' } } } }, responses: { '200': { description: OK } } }
+    patch: { tags: [Setup produksi], summary: Ubah atau nonaktifkan setup produksi, requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ProductionSetup' } } } }, responses: { '200': { description: OK } } }
 
   /defects:
     get: { tags: [Defect], summary: Daftar defect (masterdata:read), parameters: *listParams, responses: { '200': { description: OK } } }
     post:
       tags: [Defect]
       summary: Tambah defect (masterdata:write)
-      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CodeName' } } } }
-      responses: { '201': { description: Dibuat }, '409': { description: DEFECT_CODE_TAKEN } }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/Defect' } } } }
+      responses: { '201': { description: Dibuat }, '400': { description: 'VALIDATION_ERROR, termasuk action di luar daftar' }, '409': { description: DEFECT_CODE_TAKEN } }
   /defects/{id}:
     parameters: [{ $ref: '#/components/parameters/id' }]
     get: { tags: [Defect], summary: Detail defect, responses: { '200': { description: OK } } }
-    patch: { tags: [Defect], summary: Ubah atau nonaktifkan defect, requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CodeName' } } } }, responses: { '200': { description: OK } } }
+    patch: { tags: [Defect], summary: Ubah atau nonaktifkan defect, requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/Defect' } } } }, responses: { '200': { description: OK } } }
 
   /roles:
     get: { tags: [Peran], summary: Daftar peran (masterdata:read), parameters: *listParams, responses: { '200': { description: OK } } }
@@ -281,7 +304,8 @@ paths:
   /users:
     get:
       tags: [Pengguna]
-      summary: Daftar pengguna (masterdata:read)
+      summary: Daftar pengguna (user:read)
+      description: 'Butuh user:read (bawaan: Admin), karena berisi email dan NIK semua orang. ?search= mencari NIK, nama, dan email.'
       parameters:
         - { $ref: '#/components/parameters/search' }
         - { $ref: '#/components/parameters/active' }
@@ -293,21 +317,22 @@ paths:
       tags: [Pengguna]
       summary: Tambah pengguna (masterdata:write)
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/User' } } } }
-      responses: { '201': { description: Dibuat }, '400': { $ref: '#/components/responses/Invalid' }, '409': { description: USER_EMAIL_TAKEN } }
+      responses: { '201': { description: Dibuat }, '400': { $ref: '#/components/responses/Invalid' }, '409': { description: USER_NIK_TAKEN atau USER_EMAIL_TAKEN } }
   /users/{id}:
     parameters: [{ $ref: '#/components/parameters/id' }]
-    get: { tags: [Pengguna], summary: Detail pengguna, responses: { '200': { description: OK } } }
+    get: { tags: [Pengguna], summary: Detail pengguna (user:read), responses: { '200': { description: OK } } }
     patch:
       tags: [Pengguna]
       summary: Ubah atau nonaktifkan pengguna (masterdata:write)
+      description: 'Mengganti kata sandi mencabut semua refresh token pengguna itu (harus login ulang setelah access token habis). Menonaktifkan pengguna langsung menolak access token-nya (401 USER_INACTIVE).'
       requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/User' } } } }
-      responses: { '200': { description: OK }, '409': { description: USER_EMAIL_TAKEN } }
+      responses: { '200': { description: OK }, '409': { description: USER_NIK_TAKEN atau USER_EMAIL_TAKEN } }
 
   /work-orders:
     get:
       tags: [Work order]
       summary: Daftar work order (workorder:read)
-      description: Operator hanya menerima work order mesin yang dipegangnya; parameter machineId diabaikan untuk Operator.
+      description: 'Tanpa izin workorder:read_all (bawaan: Operator), hanya work order mesin yang dipegang pengguna yang dikirim, dan parameter machineId diabaikan.'
       parameters:
         - { in: query, name: status, schema: { type: string, example: APPROVED } }
         - { in: query, name: machineId, schema: { type: integer } }
@@ -324,4 +349,4 @@ paths:
       summary: Detail work order (workorder:read)
       responses:
         '200': { description: OK }
-        '404': { description: 'NOT_FOUND, termasuk work order mesin lain bagi Operator' }
+        '404': { description: 'NOT_FOUND, termasuk work order mesin lain bagi pengguna tanpa workorder:read_all' }

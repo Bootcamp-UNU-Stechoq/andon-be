@@ -7,10 +7,14 @@
 // Dijalankan SEKALI di awal (npm run db:seed), bukan di setiap rilis.
 const bcrypt = require('bcryptjs');
 
-// Tabel izin (modul P5 bagian 2 + kontrak FE bagian 2, termasuk peran Display)
+// Tabel izin (modul P5 bagian 2 + kontrak FE bagian 2, termasuk peran Display).
+// Tambahan tim:
+//   workorder:read_all  melihat work order semua mesin; tanpa izin ini hanya
+//                       mesin yang dipegang (filter baris Operator)
+//   user:read           membaca daftar pengguna (berisi email semua orang)
 const ROLE_PERMISSIONS = {
-  Admin: ['masterdata:read', 'masterdata:write', 'workorder:read', 'workorder:write', 'workorder:approve', 'analytics:read', 'andon:read'],
-  Supervisor: ['masterdata:read', 'workorder:read', 'workorder:write', 'workorder:approve', 'analytics:read', 'andon:read'],
+  Admin: ['masterdata:read', 'masterdata:write', 'user:read', 'workorder:read', 'workorder:read_all', 'workorder:write', 'workorder:approve', 'analytics:read', 'andon:read'],
+  Supervisor: ['masterdata:read', 'workorder:read', 'workorder:read_all', 'workorder:write', 'workorder:approve', 'analytics:read', 'andon:read'],
   Operator: ['masterdata:read', 'workorder:read', 'production:operate'],
   Display: ['andon:read'],
 };
@@ -48,10 +52,10 @@ module.exports = {
     // bulkInsert tidak menjalankan hook model, jadi hash dibuat di sini
     const passwordHash = await bcrypt.hash('password123', 10);
     await queryInterface.bulkInsert('users', stamp([
-      { id: 1, name: 'Admin Pabrik', email: 'admin@contoh.id', password_hash: passwordHash, role_id: 1 },
-      { id: 2, name: 'Sari Supervisor', email: 'supervisor@contoh.id', password_hash: passwordHash, role_id: 2 },
-      { id: 3, name: 'Budi Operator', email: 'operator@contoh.id', password_hash: passwordHash, role_id: 3 },
-      { id: 4, name: 'Layar Andon Line A', email: 'display@contoh.id', password_hash: passwordHash, role_id: 4 },
+      { id: 1, nik: '10001', name: 'Admin Pabrik', email: 'admin@contoh.id', password_hash: passwordHash, role_id: 1 },
+      { id: 2, nik: '10002', name: 'Sari Supervisor', email: 'supervisor@contoh.id', password_hash: passwordHash, role_id: 2 },
+      { id: 3, nik: '10003', name: 'Budi Operator', email: 'operator@contoh.id', password_hash: passwordHash, role_id: 3 },
+      { id: 4, nik: '10004', name: 'Layar Andon Line A', email: 'display@contoh.id', password_hash: passwordHash, role_id: 4 },
     ]));
     // Operator memegang MC-01 dan MC-02
     await queryInterface.bulkInsert('user_machines', [
@@ -77,23 +81,31 @@ module.exports = {
       { id: 4, part_number: 'P-004', part_name: 'Tutup Botol 28 mm', planned_ct_sec: 12, is_active: false, created_at: now, updated_at: now },
     ]);
 
+    // Item yang boleh diproduksi tiap mesin (sesuai work order contoh di bawah)
+    await queryInterface.bulkInsert('machine_items', [
+      { machine_id: 1, item_id: 1 },
+      { machine_id: 1, item_id: 2 },
+      { machine_id: 2, item_id: 2 },
+      { machine_id: 3, item_id: 3 },
+    ]);
+
     await queryInterface.bulkInsert('abnormalities', stamp([
-      { id: 1, code: 'AB-01', name: 'Mold bermasalah' },
-      { id: 2, code: 'AB-02', name: 'Material habis' },
-      { id: 3, code: 'AB-03', name: 'Mesin error' },
-      { id: 4, code: 'AB-04', name: 'Robot pengambil macet' },
+      { id: 1, code: 'AB-01', name: 'Mold bermasalah', cause_group: 'MACHINE' },
+      { id: 2, code: 'AB-02', name: 'Material habis', cause_group: 'MATERIAL' },
+      { id: 3, code: 'AB-03', name: 'Mesin error', cause_group: 'MACHINE' },
+      { id: 4, code: 'AB-04', name: 'Robot pengambil macet', cause_group: 'MACHINE' },
     ]));
 
     await queryInterface.bulkInsert('production_setups', stamp([
-      { id: 1, code: 'ST-01', name: 'Ganti mold' },
-      { id: 2, code: 'ST-02', name: 'Ganti material' },
-      { id: 3, code: 'ST-03', name: 'Purging' },
+      { id: 1, code: 'ST-01', name: 'Ganti mold', standard_minutes: 45 },
+      { id: 2, code: 'ST-02', name: 'Ganti material', standard_minutes: 15 },
+      { id: 3, code: 'ST-03', name: 'Purging', standard_minutes: 10 },
     ]));
 
     await queryInterface.bulkInsert('defects', stamp([
-      { id: 1, code: 'DF-01', name: 'Short shot' },
-      { id: 2, code: 'DF-02', name: 'Flash' },
-      { id: 3, code: 'DF-03', name: 'Sink mark' },
+      { id: 1, code: 'DF-01', name: 'Short shot', action: 'SCRAP' },
+      { id: 2, code: 'DF-02', name: 'Flash', action: 'REWORK' },
+      { id: 3, code: 'DF-03', name: 'Sink mark', action: 'SCRAP' },
     ]));
 
     await queryInterface.bulkInsert('work_orders', [
@@ -110,7 +122,7 @@ module.exports = {
 
   async down(queryInterface) {
     // Urutan terbalik dari up karena foreign key
-    for (const table of ['refresh_tokens', 'work_orders', 'defects', 'production_setups', 'abnormalities', 'items', 'shifts', 'user_machines', 'users', 'machines', 'role_permissions', 'roles']) {
+    for (const table of ['refresh_tokens', 'work_orders', 'machine_items', 'defects', 'production_setups', 'abnormalities', 'items', 'shifts', 'user_machines', 'users', 'machines', 'role_permissions', 'roles']) {
       await queryInterface.bulkDelete(table, null, {});
     }
   },

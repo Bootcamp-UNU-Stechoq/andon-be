@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { TIME_PATTERN, durationMinutes } from '../services/shiftTime.js';
+import { CAUSE_GROUPS, DEFECT_ACTIONS } from '../constants.js';
 
 // Aturan sama dengan form di FE (src/pages/masterdata/*.vue), karena BE
 // tetap harus memeriksa sendiri: siapa pun bisa memanggil API tanpa FE.
@@ -9,6 +10,8 @@ const isActive = z.boolean({ error: 'Status aktif harus true atau false' }).defa
 const required = (message) => z.string({ error: message }).trim().min(1, message);
 const prefixedCode = (label, prefix) => required(`Kode ${label} wajib diisi`)
   .refine((value) => value.startsWith(prefix), `Kode harus diawali ${prefix}`);
+const oneOf = (values, label) => z.enum(values, { error: `${label} harus salah satu dari: ${values.join(', ')}` });
+const ids = z.array(z.number().int()).default([]);
 
 export const loginSchema = z.object({
   email: z.email('Masukkan email yang valid'),
@@ -33,6 +36,8 @@ export const machineSchema = z.object({
   code: prefixedCode('mesin', 'MC-'),
   name: required('Nama mesin wajib diisi'),
   line: required('Line wajib diisi'),
+  // Item yang boleh diproduksi di mesin ini (tabel machine_items)
+  itemIds: ids,
   isActive,
 });
 
@@ -46,18 +51,23 @@ export const itemSchema = z.object({
 export const abnormalitySchema = z.object({
   code: prefixedCode('abnormality', 'AB-'),
   name: required('Nama abnormality wajib diisi'),
+  causeGroup: oneOf(CAUSE_GROUPS, 'Kelompok penyebab'),
   isActive,
 });
 
 export const productionSetupSchema = z.object({
   code: prefixedCode('setup produksi', 'ST-'),
   name: required('Nama setup produksi wajib diisi'),
+  standardMinutes: z.number({ error: 'Waktu standar wajib diisi' })
+    .int('Waktu standar harus bilangan bulat (menit)')
+    .positive('Waktu standar harus lebih dari 0 menit'),
   isActive,
 });
 
 export const defectSchema = z.object({
   code: prefixedCode('defect', 'DF-'),
   name: required('Nama defect wajib diisi'),
+  action: oneOf(DEFECT_ACTIONS, 'Tindakan'),
   isActive,
 });
 
@@ -68,10 +78,14 @@ export const roleSchema = z.object({
 });
 
 const userBase = {
+  nik: required('NIK wajib diisi')
+    .max(20, 'NIK maksimal 20 karakter')
+    .regex(/^[A-Za-z0-9-]+$/, 'NIK hanya boleh huruf, angka, dan tanda -')
+    .transform((value) => value.toUpperCase()),
   name: required('Nama wajib diisi'),
   email: z.email('Format email tidak valid').transform((value) => value.toLowerCase()),
   roleId: z.number({ error: 'Peran wajib dipilih' }).int(),
-  machineIds: z.array(z.number().int()).default([]),
+  machineIds: ids,
   isActive,
 };
 

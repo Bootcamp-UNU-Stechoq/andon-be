@@ -3,6 +3,8 @@ import { Op } from 'sequelize';
 import crud from './crud.factory.js';
 import { shiftsOverlap } from './shiftTime.js';
 import * as userRepo from '../repositories/user.repository.js';
+import * as machineRepo from '../repositories/machine.repository.js';
+import * as tokenService from './token.service.js';
 import { AppError } from '../utils/helpers.js';
 import {
   Shift, Machine, Item, Abnormality, ProductionSetup, Defect, Role, User,
@@ -15,6 +17,19 @@ import {
 // Delapan masterdata dari satu pola. Kode 409 di bawah sama dengan
 // CONFLICT_FIELDS di halaman FE, supaya pesannya menempel ke field yang tepat.
 const taken = (code, what) => ({ code, message: (value) => `${what} "${value}" sudah dipakai` });
+
+// Rujukan (peran, mesin, item) harus ada. Dijawab 400 dengan path field, bukan
+// 409 FOREIGN_KEY, supaya pesannya bisa ditampilkan di bawah field form.
+const issue = (field, message) => ({ path: [field], message, code: 'custom' });
+
+async function missingIds(Model, ids, transaction) {
+  const found = await Model.count({ where: { id: ids }, transaction });
+  return found !== ids.length;
+}
+
+function throwIfIssues(issues) {
+  if (issues.length > 0) throw new AppError(400, 'VALIDATION_ERROR', 'Data tidak valid', issues);
+}
 
 // ---------------------------------------------------------------------------
 // Shift: jam antarshift aktif tidak boleh bertumpang tindih
@@ -43,11 +58,36 @@ export const shiftService = crud(Shift, {
   beforeUpdate: (row, data, t) => assertNoOverlap(data, row.id, t),
 });
 
+// ---------------------------------------------------------------------------
+// Mesin: daftar item yang boleh diproduksi disimpan di machine_items
+// ---------------------------------------------------------------------------
+
+const presentMachine = (row) => ({
+  id: row.id,
+  code: row.code,
+  name: row.name,
+  line: row.line,
+  itemIds: (row.items ?? []).map((item) => item.id).sort((a, b) => a - b),
+  isActive: row.isActive,
+  createdAt: row.createdAt,
+  updatedAt: row.updatedAt,
+});
+
+async function assertItems(data, t) {
+  data.itemIds = [...new Set(data.itemIds)];
+  throwIfIssues(await missingIds(Item, data.itemIds, t) ? [issue('itemIds', 'Ada item yang tidak ditemukan')] : []);
+}
+
 export const machineService = crud(Machine, {
   label: 'Mesin',
   schema: machineSchema,
   searchFields: ['code', 'name', 'line'],
   unique: [{ field: 'code', ...taken('MACHINE_CODE_TAKEN', 'Kode mesin') }],
+  include: [{ model: Item, as: 'items', attributes: ['id'], through: { attributes: [] } }],
+  present: presentMachine,
+  beforeCreate: (data, t) => assertItems(data, t),
+  beforeUpdate: (row, data, t) => assertItems(data, t),
+  afterSave: (row, data, t) => machineRepo.replaceItemIds(row.id, data.itemIds, { transaction: t }),
 });
 
 export const itemService = crud(Item, {
@@ -100,6 +140,7 @@ export const roleService = crud(Role, {
 // Bentuk keluaran sesuai kontrak FE; passwordHash tidak pernah dikirim
 const presentUser = (row) => ({
   id: row.id,
+  nik: row.nik,
   name: row.name,
   email: row.email,
   roleId: row.roleId,
@@ -109,19 +150,12 @@ const presentUser = (row) => ({
   updatedAt: row.updatedAt,
 });
 
-// Peran dan mesin harus ada. Dijawab 400 dengan path field, bukan 409
-// FOREIGN_KEY, supaya pesannya bisa ditampilkan di bawah field form.
 async function assertReferences(data, t) {
-  const role = await Role.findByPk(data.roleId, { transaction: t });
+  data.machineIds = [...new Set(data.machineIds)];
   const issues = [];
-  if (!role) issues.push({ path: ['roleId'], message: 'Peran tidak ditemukan', code: 'custom' });
-
-  const ids = [...new Set(data.machineIds)];
-  const found = await Machine.count({ where: { id: ids }, transaction: t });
-  if (found !== ids.length) issues.push({ path: ['machineIds'], message: 'Ada mesin yang tidak ditemukan', code: 'custom' });
-
-  if (issues.length > 0) throw new AppError(400, 'VALIDATION_ERROR', 'Data tidak valid', issues);
-  data.machineIds = ids;
+  if (!await Role.findByPk(data.roleId, { transaction: t })) issues.push(issue('roleId', 'Peran tidak ditemukan'));
+  if (await missingIds(Machine, data.machineIds, t)) issues.push(issue('machineIds', 'Ada mesin yang tidak ditemukan'));
+  throwIfIssues(issues);
 }
 
 async function hashPassword(data) {
@@ -133,9 +167,12 @@ export const userService = crud(User, {
   label: 'Pengguna',
   schema: userCreateSchema,
   updateSchema: userUpdateSchema,
-  searchFields: ['name', 'email'],
+  searchFields: ['nik', 'name', 'email'],
   filters: { roleId: (value) => ({ roleId: Number(value) || 0 }) },
-  unique: [{ field: 'email', ...taken('USER_EMAIL_TAKEN', 'Email') }],
+  unique: [
+    { field: 'nik', ...taken('USER_NIK_TAKEN', 'NIK') },
+    { field: 'email', ...taken('USER_EMAIL_TAKEN', 'Email') },
+  ],
   include: [{ model: Machine, as: 'machines', attributes: ['id'], through: { attributes: [] } }],
   present: presentUser,
   beforeCreate: async (data, t) => {
@@ -146,5 +183,10 @@ export const userService = crud(User, {
     await assertReferences(data, t);
     await hashPassword(data);
   },
-  afterSave: (row, data, t) => userRepo.replaceMachineIds(row.id, data.machineIds, { transaction: t }),
+  afterSave: async (row, data, t) => {
+    await userRepo.replaceMachineIds(row.id, data.machineIds, { transaction: t });
+    // Kata sandi diganti: semua sesi lama dicabut, sehingga siapa pun yang
+    // memegang refresh token lama harus login dengan kata sandi baru
+    if (data.passwordHash) await tokenService.revokeAllForUser(row.id, { transaction: t });
+  },
 });

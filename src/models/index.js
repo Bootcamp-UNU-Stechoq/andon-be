@@ -1,5 +1,6 @@
 import { DataTypes } from 'sequelize';
 import sequelize from '../config/database.js';
+import { CAUSE_GROUPS, DEFECT_ACTIONS } from '../constants.js';
 
 // Semua model di satu berkas agar relasinya terlihat sekaligus.
 // underscored: kolom snake_case di basis data, atribut camelCase di kode dan JSON.
@@ -24,6 +25,8 @@ export const RolePermission = sequelize.define('RolePermission', {
 }, { ...common, tableName: 'role_permissions', timestamps: false });
 
 export const User = sequelize.define('User', {
+  // Nomor induk karyawan, unik, disimpan huruf besar
+  nik: { type: DataTypes.STRING(20), allowNull: false, unique: true },
   name: { type: DataTypes.STRING(100), allowNull: false },
   email: { type: DataTypes.STRING(150), allowNull: false, unique: true },
   passwordHash: { type: DataTypes.STRING(100), allowNull: false },
@@ -72,9 +75,29 @@ export const Item = sequelize.define('Item', {
   isActive: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
 }, { ...common, tableName: 'items' });
 
-export const Abnormality = sequelize.define('Abnormality', codeColumns, { ...common, tableName: 'abnormalities' });
-export const ProductionSetup = sequelize.define('ProductionSetup', codeColumns, { ...common, tableName: 'production_setups' });
-export const Defect = sequelize.define('Defect', codeColumns, { ...common, tableName: 'defects' });
+export const Abnormality = sequelize.define('Abnormality', {
+  ...codeColumns,
+  // Kelompok penyebab dari daftar tetap (4M + 1E)
+  causeGroup: { type: DataTypes.STRING(20), allowNull: false, validate: { isIn: [CAUSE_GROUPS] } },
+}, { ...common, tableName: 'abnormalities' });
+
+export const ProductionSetup = sequelize.define('ProductionSetup', {
+  ...codeColumns,
+  // Waktu standar setup dalam menit, > 0
+  standardMinutes: { type: DataTypes.INTEGER, allowNull: false, validate: { min: 1 } },
+}, { ...common, tableName: 'production_setups' });
+
+export const Defect = sequelize.define('Defect', {
+  ...codeColumns,
+  // Tindakan atas part cacat, dari daftar tetap
+  action: { type: DataTypes.STRING(20), allowNull: false, validate: { isIn: [DEFECT_ACTIONS] } },
+}, { ...common, tableName: 'defects' });
+
+// Item yang boleh diproduksi di sebuah mesin
+export const MachineItem = sequelize.define('MachineItem', {
+  machineId: { type: DataTypes.INTEGER, primaryKey: true },
+  itemId: { type: DataTypes.INTEGER, primaryKey: true },
+}, { ...common, tableName: 'machine_items', timestamps: false });
 
 export const WorkOrder = sequelize.define('WorkOrder', {
   number: { type: DataTypes.STRING(30), allowNull: false, unique: true },
@@ -108,6 +131,9 @@ User.belongsTo(Role, { foreignKey: 'roleId', as: 'role' });
 
 User.belongsToMany(Machine, { through: UserMachine, foreignKey: 'userId', otherKey: 'machineId', as: 'machines' });
 Machine.belongsToMany(User, { through: UserMachine, foreignKey: 'machineId', otherKey: 'userId' });
+
+Machine.belongsToMany(Item, { through: MachineItem, foreignKey: 'machineId', otherKey: 'itemId', as: 'items' });
+Item.belongsToMany(Machine, { through: MachineItem, foreignKey: 'itemId', otherKey: 'machineId', as: 'machines' });
 
 WorkOrder.belongsTo(Machine, { foreignKey: 'machineId', as: 'machine' });
 WorkOrder.belongsTo(Item, { foreignKey: 'itemId', as: 'item' });

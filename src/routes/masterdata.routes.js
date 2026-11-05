@@ -36,6 +36,7 @@ router.use('/abnormalities', masterdataRouter(abnormalityService));
 router.use('/production-setups', masterdataRouter(productionSetupService));
 router.use('/defects', masterdataRouter(defectService));
 router.use('/roles', masterdataRouter(roleService));
-router.use('/users', masterdataRouter(userService));
+// Daftar pengguna berisi email dan NIK semua orang, jadi tidak cukup masterdata:read
+router.use('/users', masterdataRouter(userService, { readPermissions: ['user:read'] }));
 
 export default router;
