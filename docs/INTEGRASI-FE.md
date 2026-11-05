@@ -1,0 +1,107 @@
+# Menyambungkan starter FE ke BE ini
+
+Starter FE (`dashboard-starter`) sudah ditulis untuk BE dengan kontrak `docs/KONTRAK-API.md` di repo FE. BE ini mengikuti kontrak itu, ditambah refresh token dari modul P5.
+
+## Langkah cepat
+
+1. Jalankan BE: `npm run dev` (port 3000).
+2. Di repo FE, isi `.env`: `VITE_API_URL=http://localhost:3000`, lalu `pnpm dev` (bukan `pnpm dev:all`, karena itu juga menyalakan API tiruan di port 3000).
+3. Login dengan akun uji, kata sandi `password123`: `admin@contoh.id`, `supervisor@contoh.id`, `operator@contoh.id`, `display@contoh.id`.
+
+Socket.IO (`/production`, `/andon`), sesi shift, dan laporan belum ada di BE ini (materi P6–P10). Halaman Playground, Andon live, dan Analitik masih butuh API tiruan untuk bagian itu.
+
+## Bedanya dengan kontrak FE
+
+| Hal | Kontrak FE | BE ini | Dampak ke FE |
+| --- | --- | --- | --- |
+| Respons login | `{ token, user }` | `{ token, accessToken, expiresIn, user }`; `token` dan `accessToken` berisi sama | Tidak ada |
+| Umur token | 8 jam, tanpa refresh | Diatur `ACCESS_TOKEN_TTL` di `.env`. Bawaan `.env.example`: `8h` | Tidak ada selama 8h |
+| Token habis | `401 TOKEN_INVALID` | `401 TOKEN_EXPIRED` (token rusak tetap `TOKEN_INVALID`) | **Perlu 1 baris**, lihat patch 1 |
+| Refresh token | Tidak ada | Cookie httpOnly `refresh_token` + `POST /auth/refresh`, `/auth/logout` | Opsional, lihat patch 2 |
+| CORS | Tanpa credentials | `credentials: true` untuk origin di `CORS_ORIGIN` | Tidak ada; request tanpa cookie tetap diterima |
+| `GET /auth/me` | `permissions` (usulan) | Dikirim | FE memakai izin dari BE, bukan `config/permissions.js` |
+| 409 di form | Kode → field di halaman | Kode sama dengan `CONFLICT_FIELDS` tiap halaman | Tidak ada |
+| `/roles` | Hanya dibaca | Bisa diubah Admin (`PATCH`), `409 ROLE_IN_USE` | Tidak ada |
+
+Kode 409 per entitas: `SHIFT_NAME_TAKEN`, `SHIFT_OVERLAP`, `MACHINE_CODE_TAKEN`, `ITEM_PART_NUMBER_TAKEN`, `ABNORMALITY_CODE_TAKEN`, `PRODUCTION_SETUP_CODE_TAKEN`, `DEFECT_CODE_TAKEN`, `USER_EMAIL_TAKEN`, `ROLE_NAME_TAKEN`, `ROLE_IN_USE`.
+
+## Patch 1 (wajib): token habis diarahkan ke login
+
+Tanpa ini, setelah token habis FE menampilkan error di setiap halaman alih-alih kembali ke login.
+
+`src/api/client.js`
+
+```js
+// Sebelum
+const SESSION_ENDED = ['UNAUTHENTICATED', 'TOKEN_INVALID']
+
+// Sesudah
+const SESSION_ENDED = ['UNAUTHENTICATED', 'TOKEN_INVALID', 'TOKEN_EXPIRED']
+```
+
+Sudah diuji di peramban: dengan `ACCESS_TOKEN_TTL=5s`, setelah 5 detik FE pindah ke `/login?redirect=...` dan menampilkan "Sesi berakhir, silakan masuk lagi".
+
+## Patch 2 (opsional, bila FE beralih ke alur P5)
+
+Bila tim FE memutuskan memakai refresh token, `ACCESS_TOKEN_TTL` bisa diturunkan ke `15m`. Perubahan FE yang dibutuhkan (belum diuji di peramban):
+
+`src/api/client.js`: refresh satu kali saat `TOKEN_EXPIRED`, lalu ulangi request.
+
+```js
+// Sebelum
+const client = axios.create({
+  baseURL: `${API_URL}/api/v1`,
+  timeout: 15000
+})
+
+// Sesudah
+const client = axios.create({
+  baseURL: `${API_URL}/api/v1`,
+  timeout: 15000,
+  withCredentials: true // cookie refresh_token ikut ke /auth/refresh dan /auth/logout
+})
+```
+
+```js
+// Sebelum
+client.interceptors.response.use(
+  response => response,
+  (error) => {
+    const apiError = normalizeError(error)
+
+// Sesudah
+let refreshing = null
+
+client.interceptors.response.use(
+  response => response,
+  async (error) => {
+    const apiError = normalizeError(error)
+
+    // Access token habis: refresh SATU kali untuk semua request yang gagal bersamaan.
+    // Dua refresh paralel dengan cookie yang sama dibaca BE sebagai pencurian.
+    const original = error.config
+    if (apiError.code === 'TOKEN_EXPIRED' && original && !original._retry) {
+      original._retry = true
+      try {
+        refreshing ??= client.post('/auth/refresh')
+          .then(res => useAuthStore().setToken(res.data.data.accessToken))
+          .finally(() => { refreshing = null })
+        await refreshing
+        original.headers.Authorization = `Bearer ${useAuthStore().token}`
+        return client(original)
+      } catch {
+        handleExpiredSession()
+        return Promise.reject(apiError)
+      }
+    }
+```
+
+Lalu di `src/stores/auth.js` tambahkan `setToken` ke objek yang dikembalikan store, dan panggil `authApi.logout()` (`POST /auth/logout`) di fungsi `logout`. Token tetap boleh di `localStorage` untuk layar kiosk; yang pindah ke cookie hanya refresh token.
+
+Di produksi, cookie `SameSite=Lax` hanya terkirim bila FE dan API berada di situs yang sama. Tambahkan rewrite di `vercel.json` FE **sebelum** rewrite SPA:
+
+```json
+{ "source": "/api/(.*)", "destination": "https://<host-backend>/api/$1" }
+```
+
+dan isi `VITE_API_URL` dengan domain FE sendiri.

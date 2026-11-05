@@ -1,0 +1,9 @@
+// Dibaca sequelize-cli dengan require(). Berkas tanpa ekstensi tidak terkena
+// aturan "type": "module", jadi boleh CommonJS.
+const path = require('path');
+
+module.exports = {
+  config: path.resolve('src', 'config', 'config.cjs'),
+  'migrations-path': path.resolve('migrations'),
+  'seeders-path': path.resolve('seeders'),
+};

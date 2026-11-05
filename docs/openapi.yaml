@@ -1,0 +1,327 @@
+openapi: 3.0.3
+info:
+  title: Andon API
+  version: 1.0.0
+  description: |
+    BE Andon OEE untuk P5: autentikasi, hak akses, dan masterdata.
+
+    - Semua respons sukses dibungkus `{ data }` atau `{ data, meta }`.
+    - Semua error berbentuk `{ error: { code, message, details } }`.
+    - Endpoint selain login, refresh, dan logout wajib membawa `Authorization: Bearer <accessToken>`.
+      Klik **Authorize** lalu tempel access token dari respons login.
+    - Akun uji (kata sandi `password123`): admin@contoh.id, supervisor@contoh.id, operator@contoh.id, display@contoh.id.
+servers:
+  - url: /api/v1
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  parameters:
+    id: { in: path, name: id, required: true, schema: { type: integer } }
+    search: { in: query, name: search, schema: { type: string }, description: Pencarian teks }
+    active: { in: query, name: active, schema: { type: string, enum: ['true', 'false'] }, description: Tanpa parameter = semua }
+    page: { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+    limit: { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: { type: string, example: VALIDATION_ERROR }
+            message: { type: string, example: Data tidak valid }
+            details: { nullable: true, example: [{ path: [name], message: Nama shift wajib diisi, code: too_small }] }
+    Meta:
+      type: object
+      properties: { page: { type: integer }, limit: { type: integer }, total: { type: integer } }
+    Shift:
+      type: object
+      required: [name, startTime, endTime, breakMinutes]
+      properties:
+        id: { type: integer, readOnly: true }
+        name: { type: string, example: Siang }
+        startTime: { type: string, example: '14:00', description: HH:mm WIB }
+        endTime: { type: string, example: '22:00', description: HH:mm WIB; lebih kecil dari startTime = lintas tengah malam }
+        breakMinutes: { type: integer, example: 30 }
+        isActive: { type: boolean, default: true }
+    Machine:
+      type: object
+      required: [code, name, line]
+      properties:
+        id: { type: integer, readOnly: true }
+        code: { type: string, example: MC-04 }
+        name: { type: string, example: Press 04 }
+        line: { type: string, example: Line B }
+        isActive: { type: boolean, default: true }
+    Item:
+      type: object
+      required: [partNumber, partName, plannedCtSec]
+      properties:
+        id: { type: integer, readOnly: true }
+        partNumber: { type: string, example: P-005 }
+        partName: { type: string, example: Bracket }
+        plannedCtSec: { type: number, example: 20 }
+        isActive: { type: boolean, default: true }
+    CodeName:
+      type: object
+      required: [code, name]
+      properties:
+        id: { type: integer, readOnly: true }
+        code: { type: string, example: AB-05, description: 'Awalan: AB- (abnormality), ST- (setup produksi), DF- (defect)' }
+        name: { type: string }
+        isActive: { type: boolean, default: true }
+    Role:
+      type: object
+      required: [name]
+      properties:
+        id: { type: integer, readOnly: true }
+        name: { type: string, example: QC }
+        description: { type: string, nullable: true }
+        isActive: { type: boolean, default: true }
+    User:
+      type: object
+      required: [name, email, roleId]
+      properties:
+        id: { type: integer, readOnly: true }
+        name: { type: string }
+        email: { type: string, format: email }
+        password: { type: string, writeOnly: true, minLength: 8, description: Wajib saat buat; saat ubah boleh tidak dikirim }
+        roleId: { type: integer }
+        machineIds: { type: array, items: { type: integer } }
+        isActive: { type: boolean, default: true }
+    WorkOrder:
+      type: object
+      properties:
+        id: { type: integer }
+        number: { type: string, example: PROD-20261008-0001 }
+        productionDate: { type: string, format: date }
+        status: { type: string, example: APPROVED }
+        machineId: { type: integer }
+        itemId: { type: integer }
+        planQty: { type: integer }
+        machine: { type: object, properties: { id: { type: integer }, code: { type: string }, name: { type: string } } }
+        item: { type: object, properties: { id: { type: integer }, partNumber: { type: string }, partName: { type: string }, plannedCtSec: { type: number } } }
+  responses:
+    Unauthorized: { description: 'Belum login (UNAUTHENTICATED), token rusak (TOKEN_INVALID), atau kedaluwarsa (TOKEN_EXPIRED)', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    Forbidden: { description: Tidak punya izin (FORBIDDEN), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    NotFound: { description: Data tidak ada (NOT_FOUND), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    Invalid: { description: Body tidak valid (VALIDATION_ERROR), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    Conflict: { description: Bentrok dengan data lain (kode khusus tiap entitas), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+security: [{ bearerAuth: [] }]
+
+x-masterdata-note: &listParams
+  - { $ref: '#/components/parameters/search' }
+  - { $ref: '#/components/parameters/active' }
+  - { $ref: '#/components/parameters/page' }
+  - { $ref: '#/components/parameters/limit' }
+
+paths:
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Login
+      description: Mengirim access token di body (`token` dan `accessToken` berisi sama) dan refresh token di cookie httpOnly `refresh_token`.
+      security: []
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [email, password], properties: { email: { type: string, example: admin@contoh.id }, password: { type: string, example: password123 } } } } }
+      responses:
+        '200': { description: 'OK. { data: { token, accessToken, expiresIn, user: { id, name, role } } }' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { description: INVALID_CREDENTIALS }
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Tukar refresh token (cookie) dengan access token baru
+      description: Refresh token diganti setiap dipakai. Memakai cookie lama yang sudah diganti mencabut seluruh sesi (REFRESH_REUSED).
+      security: []
+      responses:
+        '200': { description: 'OK. { data: { token, accessToken, expiresIn } } + cookie baru' }
+        '401': { description: 'REFRESH_MISSING, REFRESH_INVALID, REFRESH_REUSED, REFRESH_EXPIRED, USER_INACTIVE' }
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Logout (cabut sesi, hapus cookie)
+      security: []
+      responses:
+        '204': { description: Berhasil }
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Pengguna yang sedang login beserta izinnya
+      responses:
+        '200': { description: 'OK. { data: { id, name, role, permissions } }' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /shifts:
+    get:
+      tags: [Shift]
+      summary: Daftar shift (masterdata:read)
+      parameters: *listParams
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: '#/components/schemas/Shift' } }, meta: { $ref: '#/components/schemas/Meta' } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Shift]
+      summary: Tambah shift (masterdata:write)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/Shift' } } } }
+      responses:
+        '201': { description: Dibuat }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { description: 'SHIFT_NAME_TAKEN atau SHIFT_OVERLAP (dengan shift aktif lain, termasuk lintas tengah malam)' }
+  /shifts/{id}:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    get:
+      tags: [Shift]
+      summary: Detail shift (masterdata:read)
+      responses: { '200': { description: OK }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' } }
+    patch:
+      tags: [Shift]
+      summary: Ubah atau nonaktifkan shift (masterdata:write)
+      description: 'Boleh mengirim sebagian field. Nonaktifkan dengan `{ "isActive": false }`.'
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/Shift' } } } }
+      responses: { '200': { description: OK }, '400': { $ref: '#/components/responses/Invalid' }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' }, '404': { $ref: '#/components/responses/NotFound' }, '409': { description: SHIFT_NAME_TAKEN atau SHIFT_OVERLAP } }
+
+  /machines:
+    get:
+      tags: [Mesin]
+      summary: Daftar mesin (masterdata:read atau andon:read)
+      parameters: *listParams
+      responses: { '200': { description: OK }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' } }
+    post:
+      tags: [Mesin]
+      summary: Tambah mesin (masterdata:write)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/Machine' } } } }
+      responses: { '201': { description: Dibuat }, '400': { $ref: '#/components/responses/Invalid' }, '403': { $ref: '#/components/responses/Forbidden' }, '409': { description: MACHINE_CODE_TAKEN } }
+  /machines/{id}:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    get: { tags: [Mesin], summary: Detail mesin, responses: { '200': { description: OK }, '404': { $ref: '#/components/responses/NotFound' } } }
+    patch:
+      tags: [Mesin]
+      summary: Ubah atau nonaktifkan mesin (masterdata:write)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/Machine' } } } }
+      responses: { '200': { description: OK }, '403': { $ref: '#/components/responses/Forbidden' }, '409': { description: MACHINE_CODE_TAKEN } }
+
+  /items:
+    get:
+      tags: [Item]
+      summary: Daftar item (masterdata:read)
+      parameters: *listParams
+      responses: { '200': { description: OK }, '401': { $ref: '#/components/responses/Unauthorized' }, '403': { $ref: '#/components/responses/Forbidden' } }
+    post:
+      tags: [Item]
+      summary: Tambah item (masterdata:write)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/Item' } } } }
+      responses: { '201': { description: Dibuat }, '400': { $ref: '#/components/responses/Invalid' }, '403': { $ref: '#/components/responses/Forbidden' }, '409': { description: ITEM_PART_NUMBER_TAKEN } }
+  /items/{id}:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    get: { tags: [Item], summary: Detail item, responses: { '200': { description: OK }, '404': { $ref: '#/components/responses/NotFound' } } }
+    patch:
+      tags: [Item]
+      summary: Ubah atau nonaktifkan item (masterdata:write)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/Item' } } } }
+      responses: { '200': { description: OK }, '403': { $ref: '#/components/responses/Forbidden' }, '409': { description: ITEM_PART_NUMBER_TAKEN } }
+
+  /abnormalities:
+    get: { tags: [Abnormality], summary: Daftar abnormality (masterdata:read), parameters: *listParams, responses: { '200': { description: OK } } }
+    post:
+      tags: [Abnormality]
+      summary: Tambah abnormality (masterdata:write)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CodeName' } } } }
+      responses: { '201': { description: Dibuat }, '409': { description: ABNORMALITY_CODE_TAKEN } }
+  /abnormalities/{id}:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    get: { tags: [Abnormality], summary: Detail abnormality, responses: { '200': { description: OK } } }
+    patch: { tags: [Abnormality], summary: Ubah atau nonaktifkan abnormality, requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CodeName' } } } }, responses: { '200': { description: OK } } }
+
+  /production-setups:
+    get: { tags: [Setup produksi], summary: Daftar setup produksi (masterdata:read), parameters: *listParams, responses: { '200': { description: OK } } }
+    post:
+      tags: [Setup produksi]
+      summary: Tambah setup produksi (masterdata:write)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CodeName' } } } }
+      responses: { '201': { description: Dibuat }, '409': { description: PRODUCTION_SETUP_CODE_TAKEN } }
+  /production-setups/{id}:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    get: { tags: [Setup produksi], summary: Detail setup produksi, responses: { '200': { description: OK } } }
+    patch: { tags: [Setup produksi], summary: Ubah atau nonaktifkan setup produksi, requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CodeName' } } } }, responses: { '200': { description: OK } } }
+
+  /defects:
+    get: { tags: [Defect], summary: Daftar defect (masterdata:read), parameters: *listParams, responses: { '200': { description: OK } } }
+    post:
+      tags: [Defect]
+      summary: Tambah defect (masterdata:write)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CodeName' } } } }
+      responses: { '201': { description: Dibuat }, '409': { description: DEFECT_CODE_TAKEN } }
+  /defects/{id}:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    get: { tags: [Defect], summary: Detail defect, responses: { '200': { description: OK } } }
+    patch: { tags: [Defect], summary: Ubah atau nonaktifkan defect, requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/CodeName' } } } }, responses: { '200': { description: OK } } }
+
+  /roles:
+    get: { tags: [Peran], summary: Daftar peran (masterdata:read), parameters: *listParams, responses: { '200': { description: OK } } }
+    post:
+      tags: [Peran]
+      summary: Tambah peran (masterdata:write)
+      description: Izin peran baru diatur lewat seeder role_permissions.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/Role' } } } }
+      responses: { '201': { description: Dibuat }, '409': { description: ROLE_NAME_TAKEN } }
+  /roles/{id}:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    get: { tags: [Peran], summary: Detail peran, responses: { '200': { description: OK } } }
+    patch:
+      tags: [Peran]
+      summary: Ubah atau nonaktifkan peran (masterdata:write)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/Role' } } } }
+      responses: { '200': { description: OK }, '409': { description: 'ROLE_IN_USE: peran masih dipakai pengguna aktif' } }
+
+  /users:
+    get:
+      tags: [Pengguna]
+      summary: Daftar pengguna (masterdata:read)
+      parameters:
+        - { $ref: '#/components/parameters/search' }
+        - { $ref: '#/components/parameters/active' }
+        - { in: query, name: roleId, schema: { type: integer } }
+        - { $ref: '#/components/parameters/page' }
+        - { $ref: '#/components/parameters/limit' }
+      responses: { '200': { description: 'OK. Tidak pernah berisi password atau passwordHash' } }
+    post:
+      tags: [Pengguna]
+      summary: Tambah pengguna (masterdata:write)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/User' } } } }
+      responses: { '201': { description: Dibuat }, '400': { $ref: '#/components/responses/Invalid' }, '409': { description: USER_EMAIL_TAKEN } }
+  /users/{id}:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    get: { tags: [Pengguna], summary: Detail pengguna, responses: { '200': { description: OK } } }
+    patch:
+      tags: [Pengguna]
+      summary: Ubah atau nonaktifkan pengguna (masterdata:write)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/User' } } } }
+      responses: { '200': { description: OK }, '409': { description: USER_EMAIL_TAKEN } }
+
+  /work-orders:
+    get:
+      tags: [Work order]
+      summary: Daftar work order (workorder:read)
+      description: Operator hanya menerima work order mesin yang dipegangnya; parameter machineId diabaikan untuk Operator.
+      parameters:
+        - { in: query, name: status, schema: { type: string, example: APPROVED } }
+        - { in: query, name: machineId, schema: { type: integer } }
+        - { $ref: '#/components/parameters/page' }
+        - { $ref: '#/components/parameters/limit' }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: '#/components/schemas/WorkOrder' } }, meta: { $ref: '#/components/schemas/Meta' } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /work-orders/{id}:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    get:
+      tags: [Work order]
+      summary: Detail work order (workorder:read)
+      responses:
+        '200': { description: OK }
+        '404': { description: 'NOT_FOUND, termasuk work order mesin lain bagi Operator' }
