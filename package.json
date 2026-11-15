@@ -1,7 +1,7 @@
 {
   "name": "andon-backend",
   "version": "1.0.0",
-  "description": "BE Andon OEE: autentikasi, hak akses, dan masterdata (P5)",
+  "description": "BE Andon OEE: autentikasi, hak akses, masterdata (P5), work order dan Playground (P6)",
   "main": "server.js",
   "scripts": {
     "dev": "node --watch server.js",
@@ -9,6 +9,8 @@
     "db:migrate": "sequelize-cli db:migrate --options-path sequelize-options.cjs",
     "db:migrate:undo": "sequelize-cli db:migrate:undo:all --options-path sequelize-options.cjs",
     "db:seed": "sequelize-cli db:seed:all --options-path sequelize-options.cjs",
+    "db:seed:p6": "sequelize-cli db:seed --seed 20261116000001-p6-work-orders.cjs --options-path sequelize-options.cjs",
+    "contoh:rencana": "node scripts/buat-contoh-rencana.js",
     "db:reset": "sequelize-cli db:migrate:undo:all --options-path sequelize-options.cjs && sequelize-cli db:migrate --options-path sequelize-options.cjs && sequelize-cli db:seed:all --options-path sequelize-options.cjs",
     "test": "vitest run",
     "test:watch": "vitest"
@@ -19,17 +21,21 @@
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",
     "dotenv": "^18.0.9",
+    "exceljs": "^4.4.0",
     "express": "^5.3.0",
     "jsonwebtoken": "^9.0.3",
+    "multer": "^2.5.0",
     "pg": "^8.23.1",
     "pg-hstore": "^2.3.4",
     "sequelize": "^6.37.8",
+    "socket.io": "^4.8.4",
     "swagger-ui-express": "^5.0.1",
     "yaml": "^2.9.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "sequelize-cli": "^6.6.5",
+    "socket.io-client": "^4.8.4",
     "supertest": "^7.3.1",
     "vitest": "^5.1.0"
   },

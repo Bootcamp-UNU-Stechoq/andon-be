@@ -3,7 +3,11 @@ info:
   title: Andon API
   version: 1.0.0
   description: |
-    BE Andon OEE untuk P5: autentikasi, hak akses, dan masterdata.
+    BE Andon OEE: autentikasi, hak akses, dan masterdata (P5); rencana bulanan,
+    work order harian, dan sesi shift Playground (P6).
+
+    Shoot TIDAK lewat REST, tetapi lewat Socket.IO namespace `/production`
+    (lihat `x-socketio` di akhir berkas ini dan README).
 
     - Semua respons sukses dibungkus `{ data }` atau `{ data, meta }`.
     - Semua error berbentuk `{ error: { code, message, details } }`.
@@ -112,24 +116,123 @@ components:
         roleId: { type: integer }
         machineIds: { type: array, items: { type: integer } }
         isActive: { type: boolean, default: true }
+    WorkOrderStatus:
+      type: string
+      enum: [DRAFT, WAITING_APPROVAL, APPROVED, REJECTED, IN_PROGRESS, FINISHED, CANCELLED]
     WorkOrder:
       type: object
       properties:
         id: { type: integer }
-        number: { type: string, example: PROD-20261008-0001 }
+        number: { type: string, example: PROD-20261123-0001, description: 'Dibuat BE: PROD-YYYYMMDD-NNNN, berurutan per tanggal produksi' }
         productionDate: { type: string, format: date }
-        status: { type: string, example: APPROVED }
+        shiftId: { type: integer, nullable: true, description: Kosong untuk WO sebelum P6 }
         machineId: { type: integer }
         itemId: { type: integer }
-        planQty: { type: integer }
+        monthlyPlanId: { type: integer, nullable: true, description: Baris rencana bulanan asal; kosong bila dibuat manual atau rencananya diunggah ulang }
+        planQty: { type: integer, example: 800 }
+        plannedCtSec: { type: number, example: 30, description: CT rencana WO (dari rencana bulanan atau CT item) }
+        plannedDandoriMin: { type: integer, example: 15 }
+        status: { $ref: '#/components/schemas/WorkOrderStatus' }
+        statusReason: { type: string, nullable: true, description: Alasan tolak/batal terakhir }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
         machine: { type: object, properties: { id: { type: integer }, code: { type: string }, name: { type: string } } }
         item: { type: object, properties: { id: { type: integer }, partNumber: { type: string }, partName: { type: string }, plannedCtSec: { type: number } } }
+        shift: { type: object, nullable: true, properties: { id: { type: integer }, name: { type: string }, startTime: { type: string }, endTime: { type: string } } }
+    WorkOrderDetail:
+      allOf:
+        - $ref: '#/components/schemas/WorkOrder'
+        - type: object
+          properties:
+            history:
+              type: array
+              description: Riwayat status, urut dari yang paling lama
+              items:
+                type: object
+                properties:
+                  id: { type: integer }
+                  action: { type: string, enum: [CREATE, GENERATE, SUBMIT, APPROVE, REJECT, CANCEL, START, FINISH] }
+                  fromStatus: { type: string, nullable: true }
+                  toStatus: { type: string }
+                  reason: { type: string, nullable: true }
+                  createdAt: { type: string, format: date-time }
+                  user: { type: object, nullable: true, properties: { id: { type: integer }, name: { type: string } } }
+    WorkOrderCreate:
+      type: object
+      required: [productionDate, shiftId, machineId, itemId, planQty]
+      properties:
+        productionDate: { type: string, format: date, example: '2026-11-25' }
+        shiftId: { type: integer, example: 1 }
+        machineId: { type: integer, example: 1 }
+        itemId: { type: integer, example: 1, description: Harus terdaftar di mesin (machine_items) }
+        planQty: { type: integer, minimum: 1, example: 800 }
+        plannedCtSec: { type: number, description: Kosong = CT item }
+        plannedDandoriMin: { type: integer, minimum: 0, default: 0 }
+    Reason:
+      type: object
+      properties:
+        reason: { type: string, maxLength: 500, example: Material belum datang }
+    PlanUpload:
+      type: object
+      required: [file, month]
+      properties:
+        file:
+          type: string
+          format: binary
+          description: |
+            .xlsx maks. 2 MB. Lembar pertama, baris 1 judul kolom, data mulai baris 2:
+            Tanggal | Mesin | Part | Shift | Rencana | CT (detik) | Dandori (menit).
+            CT kosong = CT item; Dandori kosong = 0. Tanggal boleh sel tanggal Excel, teks YYYY-MM-DD, atau DD/MM/YYYY.
+            Templat: GET /monthly-plans/template.
+        month: { type: string, example: '2026-12', description: YYYY-MM; setiap tanggal di berkas harus di bulan ini }
+    PlanPreviewRow:
+      type: object
+      properties:
+        line: { type: integer, example: 5, description: Nomor baris di Excel }
+        date: { type: string, nullable: true, example: '2026-12-04' }
+        machineCode: { type: string, example: MC-09 }
+        partNumber: { type: string, example: P-001 }
+        shiftName: { type: string, example: Pagi }
+        plannedQty: { description: Angka, atau isi sel apa adanya bila bukan angka, example: 800 }
+        plannedCtSec: { description: Angka (CT item bila sel kosong), atau isi sel apa adanya, example: 30 }
+        plannedDandoriMin: { description: Angka (0 bila sel kosong), atau isi sel apa adanya, example: 15 }
+        errors: { type: array, items: { type: string }, example: ['Mesin MC-09 tidak ditemukan'] }
+    MonthlyPlan:
+      type: object
+      properties:
+        id: { type: integer }
+        productionDate: { type: string, format: date }
+        machineId: { type: integer }
+        itemId: { type: integer }
+        shiftId: { type: integer }
+        plannedQty: { type: integer }
+        plannedCtSec: { type: number }
+        plannedDandoriMin: { type: integer }
+        machine: { type: object, properties: { id: { type: integer }, code: { type: string }, name: { type: string } } }
+        item: { type: object, properties: { id: { type: integer }, partNumber: { type: string }, partName: { type: string } } }
+        shift: { type: object, properties: { id: { type: integer }, name: { type: string } } }
+    ShiftSession:
+      type: object
+      properties:
+        id: { type: integer }
+        workOrderId: { type: integer }
+        machineId: { type: integer }
+        operatorId: { type: integer, nullable: true }
+        startedAt: { type: string, format: date-time }
+        finishedAt: { type: string, format: date-time, nullable: true }
+        state: { type: string, enum: [IDLE, RUNNING, STOP, BREAK, SETUP], description: 'RUNNING setelah start, IDLE setelah finish (STOP/BREAK/SETUP di P7)' }
+        stateSince: { type: string, format: date-time }
+        output: { type: integer, description: Jumlah Shoot tersimpan }
+        workOrder: { $ref: '#/components/schemas/WorkOrder' }
   responses:
     Unauthorized: { description: 'Belum login (UNAUTHENTICATED), token rusak (TOKEN_INVALID), kedaluwarsa (TOKEN_EXPIRED), atau akun sudah dinonaktifkan (USER_INACTIVE)', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
     Forbidden: { description: Tidak punya izin (FORBIDDEN), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
     NotFound: { description: Data tidak ada (NOT_FOUND), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
     Invalid: { description: Body tidak valid (VALIDATION_ERROR), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
     Conflict: { description: Bentrok dengan data lain (kode khusus tiap entitas), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    InvalidTransition: { description: 'INVALID_TRANSITION: status WO saat ini tidak mengizinkan aksi ini; details { status, action }', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    WorkOrderOk: { description: OK, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/WorkOrder' } } } } } }
+    SessionOk: { description: OK, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/ShiftSession' } } } } } }
 security: [{ bearerAuth: [] }]
 
 x-masterdata-note: &listParams
@@ -332,9 +435,11 @@ paths:
     get:
       tags: [Work order]
       summary: Daftar work order (workorder:read)
-      description: 'Tanpa izin workorder:read_all (bawaan: Operator), hanya work order mesin yang dipegang pengguna yang dikirim, dan parameter machineId diabaikan.'
+      description: 'Tanpa izin workorder:read_all (bawaan: Operator), hanya work order mesin yang dipegang pengguna yang dikirim, dan parameter machineId diabaikan. Urut tanggal produksi terbaru, lalu nomor.'
       parameters:
-        - { in: query, name: status, schema: { type: string, example: APPROVED } }
+        - { in: query, name: status, schema: { $ref: '#/components/schemas/WorkOrderStatus' } }
+        - { in: query, name: productionDate, schema: { type: string, format: date } }
+        - { in: query, name: search, schema: { type: string }, description: Bagian nomor WO }
         - { in: query, name: machineId, schema: { type: integer } }
         - { $ref: '#/components/parameters/page' }
         - { $ref: '#/components/parameters/limit' }
@@ -342,11 +447,169 @@ paths:
         '200': { description: OK, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: '#/components/schemas/WorkOrder' } }, meta: { $ref: '#/components/schemas/Meta' } } } } } }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Work order]
+      summary: Buat work order manual, status DRAFT (workorder:write)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/WorkOrderCreate' } } } }
+      responses:
+        '201': { description: Dibuat, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/WorkOrder' } } } } } }
+        '400': { description: 'VALIDATION_ERROR; mesin/item/shift tidak ada atau nonaktif, atau item tidak terdaftar di mesin (path itemId)' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /work-orders/generate:
+    post:
+      tags: [Work order]
+      summary: Bentuk WO harian DRAFT dari rencana bulanan (workorder:write)
+      description: Satu WO per baris rencana di tanggal itu. Baris yang sudah punya WO (tanggal, mesin, shift, dan item sama; selain REJECTED/CANCELLED) dilewati, jadi aman dipanggil ulang.
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [productionDate], properties: { productionDate: { type: string, format: date, example: '2026-12-01' } } } } } }
+      responses:
+        '201': { description: 'Dibuat; meta { created, skipped }', content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: '#/components/schemas/WorkOrder' } }, meta: { type: object, properties: { created: { type: integer }, skipped: { type: integer } } } } } } } }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '403': { $ref: '#/components/responses/Forbidden' }
   /work-orders/{id}:
     parameters: [{ $ref: '#/components/parameters/id' }]
     get:
       tags: [Work order]
-      summary: Detail work order (workorder:read)
+      summary: Detail work order dengan riwayat status (workorder:read)
       responses:
-        '200': { description: OK }
+        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/WorkOrderDetail' } } } } } }
         '404': { description: 'NOT_FOUND, termasuk work order mesin lain bagi pengguna tanpa workorder:read_all' }
+  /work-orders/{id}/submit:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    post:
+      tags: [Work order]
+      summary: DRAFT → WAITING_APPROVAL (workorder:write)
+      responses:
+        '200': { $ref: '#/components/responses/WorkOrderOk' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/InvalidTransition' }
+  /work-orders/{id}/approve:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    post:
+      tags: [Work order]
+      summary: WAITING_APPROVAL → APPROVED (workorder:approve)
+      responses:
+        '200': { $ref: '#/components/responses/WorkOrderOk' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/InvalidTransition' }
+  /work-orders/{id}/reject:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    post:
+      tags: [Work order]
+      summary: WAITING_APPROVAL → REJECTED, alasan wajib (workorder:approve)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/Reason' } } } }
+      responses:
+        '200': { $ref: '#/components/responses/WorkOrderOk' }
+        '400': { description: 'REASON_REQUIRED: alasan kosong atau hanya spasi (diperiksa sebelum status)' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/InvalidTransition' }
+  /work-orders/{id}/cancel:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    post:
+      tags: [Work order]
+      summary: DRAFT/WAITING_APPROVAL/APPROVED/IN_PROGRESS → CANCELLED, alasan wajib (workorder:approve)
+      description: Membatalkan WO yang sedang berjalan ikut menutup sesi shift-nya; Shoot berikutnya dijawab SESSION_CLOSED.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/Reason' } } } }
+      responses:
+        '200': { $ref: '#/components/responses/WorkOrderOk' }
+        '400': { description: REASON_REQUIRED }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/InvalidTransition' }
+  /monthly-plans:
+    get:
+      tags: [Rencana bulanan]
+      summary: Rencana tersimpan satu bulan (workorder:write)
+      parameters:
+        - { in: query, name: month, required: true, schema: { type: string, example: '2026-12' } }
+        - { in: query, name: machineId, schema: { type: integer } }
+        - { in: query, name: productionDate, schema: { type: string, format: date } }
+        - { $ref: '#/components/parameters/page' }
+        - { $ref: '#/components/parameters/limit' }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: '#/components/schemas/MonthlyPlan' } }, meta: { $ref: '#/components/schemas/Meta' } } } } } }
+        '400': { description: VALIDATION_ERROR (month) }
+  /monthly-plans/template:
+    get:
+      tags: [Rencana bulanan]
+      summary: Unduh templat .xlsx kosong (workorder:write)
+      responses:
+        '200': { description: Berkas .xlsx, content: { application/vnd.openxmlformats-officedocument.spreadsheetml.sheet: { schema: { type: string, format: binary } } } }
+  /monthly-plans/preview:
+    post:
+      tags: [Rencana bulanan]
+      summary: Pratinjau per baris, TIDAK menyimpan (workorder:write)
+      requestBody: { required: true, content: { multipart/form-data: { schema: { $ref: '#/components/schemas/PlanUpload' } } } }
+      responses:
+        '200': { description: 'Semua baris, termasuk yang bermasalah; meta { month, total, errorCount }', content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: '#/components/schemas/PlanPreviewRow' } }, meta: { type: object, properties: { month: { type: string }, total: { type: integer }, errorCount: { type: integer } } } } } } } }
+        '400': { description: 'VALIDATION_ERROR (path file atau month) atau INVALID_FILE (bukan .xlsx, rusak, judul kolom kurang, tanpa baris, > 2 MB, > 5000 baris)' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /monthly-plans/commit:
+    post:
+      tags: [Rencana bulanan]
+      summary: Validasi ulang lalu simpan seluruhnya atau tidak sama sekali (workorder:write)
+      description: Menimpa seluruh rencana bulan itu. WO yang sudah dibentuk dari rencana lama tetap ada (monthlyPlanId menjadi kosong).
+      requestBody: { required: true, content: { multipart/form-data: { schema: { $ref: '#/components/schemas/PlanUpload' } } } }
+      responses:
+        '201': { description: Tersimpan, content: { application/json: { schema: { type: object, properties: { data: { type: object, properties: { month: { type: string }, rowCount: { type: integer }, replacedCount: { type: integer } } } } } } } }
+        '400': { description: VALIDATION_ERROR atau INVALID_FILE }
+        '422': { description: 'PLAN_HAS_ERRORS: ada baris bermasalah, tidak ada yang disimpan; details { errorCount, rows: [{ line, errors }] }' }
+  /shift-sessions:
+    get:
+      tags: [Sesi shift]
+      summary: Sesi di mesin pengguna; ?open=true hanya yang belum diakhiri (production:operate)
+      parameters:
+        - { in: query, name: open, schema: { type: string, enum: ['true'] } }
+        - { $ref: '#/components/parameters/page' }
+        - { $ref: '#/components/parameters/limit' }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: '#/components/schemas/ShiftSession' } }, meta: { $ref: '#/components/schemas/Meta' } } } } } }
+    post:
+      tags: [Sesi shift]
+      summary: Start shift (production:operate)
+      description: WO harus APPROVED dan di mesin yang dipegang pengguna. WO menjadi IN_PROGRESS, keadaan mesin RUNNING, output 0. Lalu Playground mengirim `join` lewat Socket.IO.
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [workOrderId], properties: { workOrderId: { type: integer, example: 5 } } } } } }
+      responses:
+        '201': { description: Dibuat, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/ShiftSession' } } } } } }
+        '404': { description: NOT_FOUND (termasuk WO mesin lain) }
+        '409': { description: 'INVALID_TRANSITION (WO belum disetujui) atau MACHINE_BUSY (mesin masih punya sesi terbuka; details { shiftSessionId })' }
+  /shift-sessions/{id}:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    get:
+      tags: [Sesi shift]
+      summary: Detail sesi (production:operate)
+      responses:
+        '200': { $ref: '#/components/responses/SessionOk' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /shift-sessions/{id}/finish:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    post:
+      tags: [Sesi shift]
+      summary: Finish shift (production:operate)
+      description: Sesi ditutup, keadaan IDLE, WO menjadi FINISHED.
+      responses:
+        '200': { $ref: '#/components/responses/SessionOk' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: SESSION_CLOSED }
+
+x-socketio:
+  description: |
+    Socket.IO di host dan port yang sama dengan REST, namespace `/production`
+    (izin production:operate). Token di handshake: `io(url + '/production', { auth: (cb) => cb({ token }) })`.
+
+    Handshake ditolak → `connect_error` dengan `err.message` = UNAUTHENTICATED, TOKEN_EXPIRED,
+    TOKEN_INVALID, USER_INACTIVE, atau FORBIDDEN (`err.data` = { code, message }).
+    Koneksi yang ditolak tidak disambung ulang otomatis oleh Socket.IO.
+
+    | Event | Payload | Ack sukses |
+    | --- | --- | --- |
+    | join | { shiftSessionId } | { ok: true, output, state, since } |
+    | shoot | { messageId (UUID), shiftSessionId, occurredAt (ISO 8601) } | { ok: true, output } |
+
+    Kiriman ulang `shoot` dengan messageId yang sama: { ok: true, output, duplicate: true }
+    (output setelah kiriman pertama), tanpa menyimpan lagi.
+    Ack gagal: { ok: false, error: { code, message } } dengan code VALIDATION_ERROR, NOT_FOUND,
+    SESSION_CLOSED, MACHINE_NOT_RUNNING, INVALID_TIME (lebih dari 60 detik di masa depan
+    atau sebelum shift dimulai), LATE_EVENT, FORBIDDEN, INTERNAL_ERROR.

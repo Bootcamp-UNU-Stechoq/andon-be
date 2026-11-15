@@ -1,7 +1,7 @@
 {
   "info": {
-    "name": "Andon API · P5",
-    "description": "Kasus uji wajib P5. Jalankan berurutan lewat Run collection setelah `npm run db:reset`. Ganti baseUrl di environment untuk staging.",
+    "name": "Andon API · P5–P6",
+    "description": "Kasus uji wajib P5 dan P6. Jalankan berurutan lewat Run collection setelah `npm run db:reset`. Ganti baseUrl di environment untuk staging.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -1970,6 +1970,665 @@
               }
             }
           ]
+        }
+      ]
+    },
+    {
+      "name": "6. P6 · Work order & Playground",
+      "description": "Kasus uji P6 lewat REST. Unggah berkas memakai docs/contoh/*.xlsx: di Postman, atur Settings → General → Working directory ke folder repo ini (atau pilih ulang berkasnya). Shoot lewat Socket.IO tidak ada di koleksi ini: pakai request Socket.IO Postman ke {{baseUrl tanpa /api/v1}}/production dengan Handshake auth { \"token\": \"<accessToken operator>\" }, lalu kirim event join { \"shiftSessionId\": <id> } dan shoot { \"messageId\": \"<uuid>\", \"shiftSessionId\": <id>, \"occurredAt\": \"<ISO>\" } dengan Acknowledgement aktif.",
+      "item": [
+        {
+          "name": "Login Supervisor",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set('token_supervisor', pm.response.json().data.accessToken);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/auth/login",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"supervisor@contoh.id\",\n  \"password\": \"{{password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Login Operator",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set('token_operator', pm.response.json().data.accessToken);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/auth/login",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"operator@contoh.id\",\n  \"password\": \"{{password}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Pratinjau berkas bermasalah → 8 baris ditandai",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('81 baris, 8 bermasalah', () => pm.expect(body.meta).to.eql({ month: '2026-12', total: 81, errorCount: 8 }));",
+                  "pm.test('baris 5: mesin MC-09', () => pm.expect(body.data.find((r) => r.line === 5).errors).to.eql(['Mesin MC-09 tidak ditemukan']));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_supervisor}}"
+              }
+            ],
+            "url": "{{baseUrl}}/monthly-plans/preview",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": "docs/contoh/rencana-2026-12-bermasalah.xlsx"
+                },
+                {
+                  "key": "month",
+                  "type": "text",
+                  "value": "2026-12"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Simpan berkas bermasalah → 422, tidak ada yang tersimpan",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 422', () => pm.response.to.have.status(422));",
+                  "pm.test('kode PLAN_HAS_ERRORS', () => pm.expect(pm.response.json().error.code).to.eql('PLAN_HAS_ERRORS'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_supervisor}}"
+              }
+            ],
+            "url": "{{baseUrl}}/monthly-plans/commit",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": "docs/contoh/rencana-2026-12-bermasalah.xlsx"
+                },
+                {
+                  "key": "month",
+                  "type": "text",
+                  "value": "2026-12"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Simpan berkas bersih → 201",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 201', () => pm.response.to.have.status(201));",
+                  "pm.test('81 baris tersimpan', () => pm.expect(pm.response.json().data.rowCount).to.eql(81));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_supervisor}}"
+              }
+            ],
+            "url": "{{baseUrl}}/monthly-plans/commit",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": "docs/contoh/rencana-2026-12-bersih.xlsx"
+                },
+                {
+                  "key": "month",
+                  "type": "text",
+                  "value": "2026-12"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Bentuk WO harian 2026-12-01 dari rencana",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 201', () => pm.response.to.have.status(201));",
+                  "const body = pm.response.json();",
+                  "pm.test('WO DRAFT bernomor PROD-20261201-NNNN', () => body.data.forEach((wo) => { pm.expect(wo.status).to.eql('DRAFT'); pm.expect(wo.number).to.match(/^PROD-20261201-\\d{4}$/); }));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_supervisor}}"
+              }
+            ],
+            "url": "{{baseUrl}}/work-orders/generate",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"productionDate\": \"2026-12-01\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Cari PROD-20261124-0001 → wo_draft_id",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "const wo = pm.response.json().data[0];",
+                  "pm.test('ketemu', () => pm.expect(wo.number).to.eql('PROD-20261124-0001'));",
+                  "pm.collectionVariables.set('wo_draft_id', wo.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_supervisor}}"
+              }
+            ],
+            "url": "{{baseUrl}}/work-orders?search=PROD-20261124-0001"
+          }
+        },
+        {
+          "name": "Approve WO Draft → 409 INVALID_TRANSITION",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 409', () => pm.response.to.have.status(409));",
+                  "pm.test('kode INVALID_TRANSITION', () => pm.expect(pm.response.json().error.code).to.eql('INVALID_TRANSITION'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_supervisor}}"
+              }
+            ],
+            "url": "{{baseUrl}}/work-orders/{{wo_draft_id}}/approve",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Ajukan WO Draft → Menunggu persetujuan",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('WAITING_APPROVAL', () => pm.expect(pm.response.json().data.status).to.eql('WAITING_APPROVAL'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_supervisor}}"
+              }
+            ],
+            "url": "{{baseUrl}}/work-orders/{{wo_draft_id}}/submit",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Operator menyetujui → 403",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 403', () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_operator}}"
+              }
+            ],
+            "url": "{{baseUrl}}/work-orders/{{wo_draft_id}}/approve",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Tolak tanpa alasan → 400 REASON_REQUIRED",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 400', () => pm.response.to.have.status(400));",
+                  "pm.test('kode REASON_REQUIRED', () => pm.expect(pm.response.json().error.code).to.eql('REASON_REQUIRED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_supervisor}}"
+              }
+            ],
+            "url": "{{baseUrl}}/work-orders/{{wo_draft_id}}/reject",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"  \"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Tolak dengan alasan → Ditolak",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('REJECTED + alasan', () => pm.expect(pm.response.json().data).to.include({ status: 'REJECTED', statusReason: 'Material belum datang' }));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_supervisor}}"
+              }
+            ],
+            "url": "{{baseUrl}}/work-orders/{{wo_draft_id}}/reject",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"Material belum datang\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Detail WO berisi riwayat status",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('riwayat', () => pm.expect(pm.response.json().data.history.map((h) => h.action)).to.eql(['CREATE', 'SUBMIT', 'REJECT']));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_supervisor}}"
+              }
+            ],
+            "url": "{{baseUrl}}/work-orders/{{wo_draft_id}}"
+          }
+        },
+        {
+          "name": "Cari PROD-20261123-0001 → wo_mc01_a",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "const wo = pm.response.json().data[0];",
+                  "pm.test('ketemu', () => pm.expect(wo.number).to.eql('PROD-20261123-0001'));",
+                  "pm.collectionVariables.set('wo_mc01_a', wo.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_operator}}"
+              }
+            ],
+            "url": "{{baseUrl}}/work-orders?search=PROD-20261123-0001"
+          }
+        },
+        {
+          "name": "Cari PROD-20261123-0002 → wo_mc01_b",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "const wo = pm.response.json().data[0];",
+                  "pm.test('ketemu', () => pm.expect(wo.number).to.eql('PROD-20261123-0002'));",
+                  "pm.collectionVariables.set('wo_mc01_b', wo.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_operator}}"
+              }
+            ],
+            "url": "{{baseUrl}}/work-orders?search=PROD-20261123-0002"
+          }
+        },
+        {
+          "name": "Start shift → 201 RUNNING",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 201', () => pm.response.to.have.status(201));",
+                  "const s = pm.response.json().data;",
+                  "pm.test('RUNNING, output 0, WO Berjalan', () => { pm.expect(s.state).to.eql('RUNNING'); pm.expect(s.output).to.eql(0); pm.expect(s.workOrder.status).to.eql('IN_PROGRESS'); });",
+                  "pm.collectionVariables.set('session_id', s.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_operator}}"
+              }
+            ],
+            "url": "{{baseUrl}}/shift-sessions",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"workOrderId\": \"{{wo_mc01_a}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Start shift WO kedua mesin yang sama → 409 MACHINE_BUSY",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 409', () => pm.response.to.have.status(409));",
+                  "pm.test('kode MACHINE_BUSY', () => pm.expect(pm.response.json().error.code).to.eql('MACHINE_BUSY'));",
+                  "pm.test('details.shiftSessionId', () => pm.expect(pm.response.json().error.details.shiftSessionId).to.eql(Number(pm.collectionVariables.get('session_id'))));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_operator}}"
+              }
+            ],
+            "url": "{{baseUrl}}/shift-sessions",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"workOrderId\": \"{{wo_mc01_b}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Finish shift → WO Selesai",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('IDLE, WO FINISHED', () => { const s = pm.response.json().data; pm.expect(s.state).to.eql('IDLE'); pm.expect(s.workOrder.status).to.eql('FINISHED'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_operator}}"
+              }
+            ],
+            "url": "{{baseUrl}}/shift-sessions/{{session_id}}/finish"
+          }
+        },
+        {
+          "name": "Finish ulang → 409 SESSION_CLOSED",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 409', () => pm.response.to.have.status(409));",
+                  "pm.test('kode SESSION_CLOSED', () => pm.expect(pm.response.json().error.code).to.eql('SESSION_CLOSED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_operator}}"
+              }
+            ],
+            "url": "{{baseUrl}}/shift-sessions/{{session_id}}/finish"
+          }
         }
       ]
     }

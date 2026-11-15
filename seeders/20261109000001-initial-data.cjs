@@ -109,11 +109,13 @@ module.exports = {
     ]));
 
     await queryInterface.bulkInsert('work_orders', [
-      { id: 1, number: 'PROD-20261008-0001', production_date: '2026-10-08', machine_id: 1, item_id: 1, plan_qty: 800, status: 'APPROVED' },
-      { id: 2, number: 'PROD-20261008-0002', production_date: '2026-10-08', machine_id: 2, item_id: 2, plan_qty: 500, status: 'APPROVED' },
-      { id: 3, number: 'PROD-20261008-0003', production_date: '2026-10-08', machine_id: 3, item_id: 3, plan_qty: 6000, status: 'APPROVED' },
-      { id: 4, number: 'PROD-20261009-0001', production_date: '2026-10-09', machine_id: 1, item_id: 2, plan_qty: 600, status: 'DRAFT' },
-    ].map((row) => ({ ...row, created_at: now, updated_at: now })));
+      { id: 1, number: 'PROD-20261008-0001', production_date: '2026-10-08', machine_id: 1, item_id: 1, plan_qty: 800, planned_ct_sec: 30, status: 'APPROVED' },
+      { id: 2, number: 'PROD-20261008-0002', production_date: '2026-10-08', machine_id: 2, item_id: 2, plan_qty: 500, planned_ct_sec: 45, status: 'APPROVED' },
+      { id: 3, number: 'PROD-20261008-0003', production_date: '2026-10-08', machine_id: 3, item_id: 3, plan_qty: 6000, planned_ct_sec: 4, status: 'APPROVED' },
+      { id: 4, number: 'PROD-20261009-0001', production_date: '2026-10-09', machine_id: 1, item_id: 2, plan_qty: 600, planned_ct_sec: 45, status: 'DRAFT' },
+    // shift_id dan planned_ct_sec ada sejak migrasi P6 (…16000002); seeder ini
+    // hanya dijalankan pada basis data baru, setelah semua migrasi
+    ].map((row) => ({ ...row, shift_id: 1, created_at: now, updated_at: now })));
 
     for (const table of ['roles', 'role_permissions', 'machines', 'users', 'shifts', 'items', 'abnormalities', 'production_setups', 'defects', 'work_orders']) {
       await resetSequence(queryInterface, table);
@@ -122,7 +124,7 @@ module.exports = {
 
   async down(queryInterface) {
     // Urutan terbalik dari up karena foreign key
-    for (const table of ['refresh_tokens', 'work_orders', 'machine_items', 'defects', 'production_setups', 'abnormalities', 'items', 'shifts', 'user_machines', 'users', 'machines', 'role_permissions', 'roles']) {
+    for (const table of ['refresh_tokens', 'production_cycles', 'shift_sessions', 'work_order_histories', 'work_orders', 'monthly_plans', 'machine_items', 'defects', 'production_setups', 'abnormalities', 'items', 'shifts', 'user_machines', 'users', 'machines', 'role_permissions', 'roles']) {
       await queryInterface.bulkDelete(table, null, {});
     }
   },

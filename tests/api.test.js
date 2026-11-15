@@ -6,6 +6,7 @@ import config from '../src/config/env.js';
 import { sequelize } from '../src/models/index.js';
 
 // Kasus uji wajib modul P5 + kontrak FE (docs/KONTRAK-API.md di repo FE).
+// Kasus P6 (work order, rencana bulanan, sesi shift, Socket.IO) di p6.test.js.
 // Data awal dari seeders/: kata sandi semua akun password123.
 
 const api = request(app);
@@ -209,9 +210,10 @@ describe('Hak akses', () => {
 
 describe('Filter baris work order', () => {
   it('Operator hanya menerima work order mesinnya, ?machineId diabaikan', async () => {
-    const res = await api.get('/api/v1/work-orders?machineId=3').set(bearer(operator.token));
+    const res = await api.get('/api/v1/work-orders?machineId=3&limit=100').set(bearer(operator.token));
     expect(res.status).toBe(200);
-    expect(res.body.data.map((row) => row.machineId).sort()).toEqual([1, 1, 2]);
+    // Operator memegang MC-01 (id 1) dan MC-02 (id 2); MC-03 tidak pernah ikut
+    expect(new Set(res.body.data.map((row) => row.machineId))).toEqual(new Set([1, 2]));
     expect(res.body.data[0].machine).toHaveProperty('code');
     expect(res.body.data[0].item.plannedCtSec).toBeTypeOf('number');
   });
@@ -228,9 +230,9 @@ describe('Filter baris work order', () => {
     try {
       // Token lama (nama peran lama) dan token baru sama-sama tetap dibatasi
       for (const token of [operator.token, (await login('operator@contoh.id')).token]) {
-        const res = await api.get('/api/v1/work-orders').set(bearer(token));
+        const res = await api.get('/api/v1/work-orders?limit=100').set(bearer(token));
         expect(res.status).toBe(200);
-        expect(res.body.data.map((row) => row.machineId).sort()).toEqual([1, 1, 2]);
+        expect(new Set(res.body.data.map((row) => row.machineId))).toEqual(new Set([1, 2]));
       }
     } finally {
       await rename('Operator');
@@ -239,8 +241,9 @@ describe('Filter baris work order', () => {
 
   it('Supervisor boleh memfilter dengan machineId dan status', async () => {
     const supervisor = await login('supervisor@contoh.id');
-    const res = await api.get('/api/v1/work-orders?machineId=1&status=APPROVED').set(bearer(supervisor.token));
-    expect(res.body.data.map((row) => row.id)).toEqual([1]);
+    const res = await api.get('/api/v1/work-orders?machineId=1&status=APPROVED&limit=100').set(bearer(supervisor.token));
+    expect(res.body.data.map((row) => row.id)).toContain(1);
+    expect(res.body.data.every((row) => row.machineId === 1 && row.status === 'APPROVED')).toBe(true);
   });
 });
 

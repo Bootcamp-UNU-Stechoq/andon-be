@@ -1,12 +1,21 @@
 import { DataTypes } from 'sequelize';
 import sequelize from '../config/database.js';
-import { CAUSE_GROUPS, DEFECT_ACTIONS } from '../constants.js';
+import { CAUSE_GROUPS, DEFECT_ACTIONS, WO_STATUSES, MACHINE_STATES } from '../constants.js';
 
 // Semua model di satu berkas agar relasinya terlihat sekaligus.
 // underscored: kolom snake_case di basis data, atribut camelCase di kode dan JSON.
 const common = { underscored: true };
 
 // Kolom kode masterdata (abnormality, setup produksi, defect) berpola sama
+// PostgreSQL mengembalikan DECIMAL sebagai string; FE butuh angka
+const decimal = (name, precision = 8) => ({
+  type: DataTypes.DECIMAL(precision, 2),
+  get() {
+    const value = this.getDataValue(name);
+    return value === null || value === undefined ? value : Number(value);
+  },
+});
+
 const codeColumns = {
   code: { type: DataTypes.STRING(20), allowNull: false, unique: true },
   name: { type: DataTypes.STRING(100), allowNull: false },
@@ -63,15 +72,7 @@ export const Machine = sequelize.define('Machine', {
 export const Item = sequelize.define('Item', {
   partNumber: { type: DataTypes.STRING(50), allowNull: false, unique: true },
   partName: { type: DataTypes.STRING(100), allowNull: false },
-  plannedCtSec: {
-    type: DataTypes.DECIMAL(8, 2),
-    allowNull: false,
-    // PostgreSQL mengembalikan DECIMAL sebagai string; FE butuh angka
-    get() {
-      const value = this.getDataValue('plannedCtSec');
-      return value === null || value === undefined ? value : Number(value);
-    },
-  },
+  plannedCtSec: { ...decimal('plannedCtSec'), allowNull: false },
   isActive: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
 }, { ...common, tableName: 'items' });
 
@@ -99,14 +100,67 @@ export const MachineItem = sequelize.define('MachineItem', {
   itemId: { type: DataTypes.INTEGER, primaryKey: true },
 }, { ...common, tableName: 'machine_items', timestamps: false });
 
-export const WorkOrder = sequelize.define('WorkOrder', {
-  number: { type: DataTypes.STRING(30), allowNull: false, unique: true },
+// Rencana bulanan dari Excel (P6): target per tanggal, mesin, item, dan shift
+export const MonthlyPlan = sequelize.define('MonthlyPlan', {
+  month: { type: DataTypes.CHAR(7), allowNull: false },
   productionDate: { type: DataTypes.DATEONLY, allowNull: false },
   machineId: { type: DataTypes.INTEGER, allowNull: false },
   itemId: { type: DataTypes.INTEGER, allowNull: false },
+  shiftId: { type: DataTypes.INTEGER, allowNull: false },
+  plannedQty: { type: DataTypes.INTEGER, allowNull: false },
+  plannedCtSec: { ...decimal('plannedCtSec'), allowNull: false },
+  plannedDandoriMin: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
+  createdBy: { type: DataTypes.INTEGER },
+}, { ...common, tableName: 'monthly_plans' });
+
+export const WorkOrder = sequelize.define('WorkOrder', {
+  // PROD-YYYYMMDD-NNNN, dibuat BE (services/workOrder.service.js)
+  number: { type: DataTypes.STRING(30), allowNull: false, unique: true },
+  productionDate: { type: DataTypes.DATEONLY, allowNull: false },
+  shiftId: { type: DataTypes.INTEGER },
+  machineId: { type: DataTypes.INTEGER, allowNull: false },
+  itemId: { type: DataTypes.INTEGER, allowNull: false },
+  monthlyPlanId: { type: DataTypes.INTEGER },
   planQty: { type: DataTypes.INTEGER, allowNull: false },
-  status: { type: DataTypes.STRING(20), allowNull: false, defaultValue: 'DRAFT' },
+  plannedCtSec: { ...decimal('plannedCtSec'), allowNull: false },
+  plannedDandoriMin: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
+  status: { type: DataTypes.STRING(20), allowNull: false, defaultValue: 'DRAFT', validate: { isIn: [WO_STATUSES] } },
+  // Alasan tolak/batal terakhir
+  statusReason: { type: DataTypes.TEXT },
 }, { ...common, tableName: 'work_orders' });
+
+export const WorkOrderHistory = sequelize.define('WorkOrderHistory', {
+  workOrderId: { type: DataTypes.INTEGER, allowNull: false },
+  action: { type: DataTypes.STRING(20), allowNull: false },
+  fromStatus: { type: DataTypes.STRING(20) },
+  toStatus: { type: DataTypes.STRING(20), allowNull: false },
+  reason: { type: DataTypes.TEXT },
+  userId: { type: DataTypes.INTEGER },
+}, { ...common, tableName: 'work_order_histories', updatedAt: false });
+
+// Satu kali start shift sampai finish shift untuk satu WO di satu mesin
+export const ShiftSession = sequelize.define('ShiftSession', {
+  workOrderId: { type: DataTypes.INTEGER, allowNull: false },
+  machineId: { type: DataTypes.INTEGER, allowNull: false },
+  operatorId: { type: DataTypes.INTEGER },
+  startedAt: { type: DataTypes.DATE, allowNull: false },
+  finishedAt: { type: DataTypes.DATE },
+  state: { type: DataTypes.STRING(10), allowNull: false, defaultValue: 'RUNNING', validate: { isIn: [MACHINE_STATES] } },
+  stateSince: { type: DataTypes.DATE, allowNull: false },
+  output: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
+  lastCycleAt: { type: DataTypes.DATE },
+}, { ...common, tableName: 'shift_sessions' });
+
+// Satu baris = satu Shoot
+export const ProductionCycle = sequelize.define('ProductionCycle', {
+  id: { type: DataTypes.BIGINT, primaryKey: true, autoIncrement: true },
+  shiftSessionId: { type: DataTypes.INTEGER, allowNull: false },
+  messageId: { type: DataTypes.UUID, allowNull: false, unique: true },
+  occurredAt: { type: DataTypes.DATE, allowNull: false },
+  receivedAt: { type: DataTypes.DATE, allowNull: false, defaultValue: DataTypes.NOW },
+  outputAfter: { type: DataTypes.INTEGER, allowNull: false },
+  ctSec: decimal('ctSec', 10),
+}, { ...common, tableName: 'production_cycles', timestamps: false });
 
 export const RefreshToken = sequelize.define('RefreshToken', {
   id: { type: DataTypes.BIGINT, primaryKey: true, autoIncrement: true },
@@ -135,8 +189,20 @@ Machine.belongsToMany(User, { through: UserMachine, foreignKey: 'machineId', oth
 Machine.belongsToMany(Item, { through: MachineItem, foreignKey: 'machineId', otherKey: 'itemId', as: 'items' });
 Item.belongsToMany(Machine, { through: MachineItem, foreignKey: 'itemId', otherKey: 'machineId', as: 'machines' });
 
+MonthlyPlan.belongsTo(Machine, { foreignKey: 'machineId', as: 'machine' });
+MonthlyPlan.belongsTo(Item, { foreignKey: 'itemId', as: 'item' });
+MonthlyPlan.belongsTo(Shift, { foreignKey: 'shiftId', as: 'shift' });
+
 WorkOrder.belongsTo(Machine, { foreignKey: 'machineId', as: 'machine' });
 WorkOrder.belongsTo(Item, { foreignKey: 'itemId', as: 'item' });
+WorkOrder.belongsTo(Shift, { foreignKey: 'shiftId', as: 'shift' });
+WorkOrder.belongsTo(MonthlyPlan, { foreignKey: 'monthlyPlanId', as: 'monthlyPlan' });
+WorkOrder.hasMany(WorkOrderHistory, { foreignKey: 'workOrderId', as: 'history' });
+WorkOrderHistory.belongsTo(User, { foreignKey: 'userId', as: 'user' });
+
+ShiftSession.belongsTo(WorkOrder, { foreignKey: 'workOrderId', as: 'workOrder' });
+ShiftSession.belongsTo(Machine, { foreignKey: 'machineId', as: 'machine' });
+ShiftSession.hasMany(ProductionCycle, { foreignKey: 'shiftSessionId', as: 'cycles' });
 
 RefreshToken.belongsTo(User, { foreignKey: 'userId' });
 

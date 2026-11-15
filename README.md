@@ -1,6 +1,6 @@
-# Andon Backend · P5
+# Andon Backend · P5–P6
 
-BE untuk dashboard Andon OEE, sesuai modul **P5 · Autentikasi, Hak Akses & Masterdata** dan kontrak API di repo FE (`dashboard-starter`).
+BE untuk dashboard Andon OEE, sesuai modul **P5 · Autentikasi, Hak Akses & Masterdata**, **P6 · Work Order & Playground**, dan kontrak API di repo FE (`dashboard-starter`).
 
 Isi:
 
@@ -8,9 +8,10 @@ Isi:
 - RBAC berbasis izin `modul:aksi` untuk 4 peran: Admin, Supervisor, Operator, Display
 - CRUD 8 masterdata lewat satu `crud.factory`: shift, mesin, item, abnormality, setup produksi, defect, pengguna, peran
 - `GET /work-orders` dengan filter baris: tanpa izin `workorder:read_all` (Operator), hanya mesin yang dipegang
-- OpenAPI di `/api/docs`, koleksi Postman, dan 57 tes otomatis
+- P6: rencana bulanan dari Excel (pratinjau per baris, simpan semua atau tidak sama sekali), work order harian dengan alur persetujuan dan riwayat status, start/finish shift lewat REST, dan Shoot lewat Socket.IO `/production` dengan ack
+- OpenAPI di `/api/docs`, koleksi Postman, dan 87 tes otomatis
 
-Stack: Node.js 20+, Express 5, Sequelize 6, PostgreSQL, Zod, bcryptjs, jsonwebtoken. ES Module, seperti project P4.
+Stack: Node.js 20+, Express 5, Sequelize 6, PostgreSQL, Zod, bcryptjs, jsonwebtoken, Socket.IO 4, multer, ExcelJS. ES Module, seperti project P4.
 
 ## Menjalankan di laptop
 
@@ -19,7 +20,7 @@ npm install
 cp .env.example .env          # isi DATABASE_URL dan JWT_ACCESS_SECRET
 npm run db:migrate
 npm run db:seed               # sekali saja di awal
-npm run dev                   # http://localhost:3000
+npm run dev                   # REST dan Socket.IO di http://localhost:3000
 ```
 
 Akun uji (kata sandi `password123`):
@@ -33,6 +34,8 @@ Akun uji (kata sandi `password123`):
 
 `npm run db:reset` mengosongkan basis data lalu migrasi dan seed ulang.
 
+Work order contoh P6 (tanggal 23 Nov 2026) untuk kelas: tiga `APPROVED` di mesin Operator (dua di MC-01 untuk menguji `MACHINE_BUSY`), dua `WAITING_APPROVAL`, satu `DRAFT`. `PROD-20261123-0001` sengaja ber-CT 3 detik agar auto-shoot terasa saat demo. Berkas rencana contoh ada di `docs/contoh/` (lihat bagian Rencana bulanan).
+
 ## Perintah
 
 | Perintah | Kegunaan |
@@ -42,6 +45,8 @@ Akun uji (kata sandi `password123`):
 | `npm test` | Semua tes; memakai `DATABASE_URL_TEST` dan mengosongkannya |
 | `npm run db:migrate` | Jalankan migrasi yang belum jalan |
 | `npm run db:seed` | Isi data awal |
+| `npm run db:seed:p6` | Tambah work order contoh P6 saja; aman diulang (untuk basis data yang sudah di-seed di P5) |
+| `npm run contoh:rencana` | Buat ulang berkas rencana contoh di `docs/contoh/` |
 | `npm run db:reset` | Ulang dari nol |
 
 Perintah `db:*` memakai `sequelize-options.cjs` lewat `--options-path`. Bila memanggil `npx sequelize-cli` langsung, tambahkan `--options-path sequelize-options.cjs`. Berkas ini sengaja bukan `.sequelizerc`: di package `"type": "module"`, Node versi baru membaca berkas tanpa ekstensi sebagai ES Module sehingga `require()` di dalamnya gagal.
@@ -53,14 +58,18 @@ src/
   config/        env.js (variabel wajib), database.js, config.cjs (untuk sequelize-cli)
   models/        index.js: semua model dan relasinya
   repositories/  query yang dipakai ulang (izin pengguna, mesin milik pengguna, item per mesin)
-  services/      logika: token, auth, crud.factory, masterdata, work order, shiftTime
+  services/      logika: token, auth, crud.factory, masterdata, work order, rencana bulanan
+                 (planWorkbook: baca .xlsx), sesi shift + Shoot, shiftTime
+  realtime/      Socket.IO: handshake (socketAuth), namespace /production
   validators/    schema Zod (aturannya sama dengan form FE)
-  constants.js   daftar tetap: kelompok penyebab abnormality, tindakan defect
+  constants.js   daftar tetap: kelompok penyebab abnormality, tindakan defect,
+                 status dan aksi work order (WO_ACTIONS), keadaan mesin
   controllers/   baca request → panggil service → kirim respons
   routes/        URL + middleware: authenticate → authorize → controller
   middleware/    authenticate, authorize, validate, errorHandler
 migrations/ seeders/   .cjs, dibaca sequelize-cli
-docs/          openapi.yaml, INTEGRASI-FE.md
+docs/          openapi.yaml, INTEGRASI-FE.md, contoh/ (berkas rencana bulanan untuk kelas)
+scripts/       buat-contoh-rencana.js
 postman/       koleksi + environment
 tests/         Vitest + supertest
 ```
@@ -77,7 +86,13 @@ Semua di `/api/v1`. Respons sukses `{ data }` atau `{ data, meta }`; error `{ er
 | GET | `/machines`, `/machines/:id` | `masterdata:read` atau `andon:read` |
 | GET | `/users`, `/users/:id` | `user:read` (berisi email dan NIK semua orang) |
 | POST, PATCH | semua masterdata di atas | `masterdata:write` |
-| GET | `/work-orders`, `/work-orders/:id` | `workorder:read`; tanpa `workorder:read_all` hanya mesin yang dipegang |
+| GET | `/work-orders`, `/work-orders/:id` (detail + `history`) | `workorder:read`; tanpa `workorder:read_all` hanya mesin yang dipegang |
+| POST | `/work-orders`, `/work-orders/generate` | `workorder:write` |
+| POST | `/work-orders/:id/submit` | `workorder:write` |
+| POST | `/work-orders/:id/approve`, `/reject`, `/cancel` | `workorder:approve` |
+| GET | `/monthly-plans?month=`, `/monthly-plans/template` | `workorder:write` |
+| POST | `/monthly-plans/preview`, `/monthly-plans/commit` (multipart `file` + `month`) | `workorder:write` |
+| GET, POST | `/shift-sessions` (`?open=true`), `/shift-sessions/:id`, `/shift-sessions/:id/finish` | `production:operate`, hanya mesin yang dipegang |
 
 Izin dibaca dari basis data per pengguna di setiap request, bukan dari token. Akibatnya pengguna yang dinonaktifkan langsung ditolak (`401 USER_INACTIVE`) walau access token-nya belum habis, dan perubahan peran langsung berlaku.
 
@@ -95,22 +110,91 @@ Aturan per entitas:
 
 Daftar menerima `?search=&active=true|false&page=1&limit=20` (limit maks. 100); `/users` juga `?roleId=`. Masterdata tidak dihapus: `DELETE` dijawab `405`, nonaktifkan dengan `PATCH { "isActive": false }`.
 
+## P6: work order dan Playground
+
+### Rencana bulanan
+
+Dua langkah: **pratinjau** membaca dan memvalidasi berkas per baris tanpa menyimpan apa pun; **simpan** memvalidasi ulang berkas yang sama lalu menyimpan seluruhnya atau tidak sama sekali (satu transaksi). Satu baris bermasalah → `422 PLAN_HAS_ERRORS` dan tidak ada yang tersimpan. Menyimpan ulang satu bulan menimpa rencana bulan itu.
+
+Bentuk berkas (`GET /monthly-plans/template`): lembar pertama, baris 1 judul kolom, data mulai baris 2.
+
+| Tanggal | Mesin | Part | Shift | Rencana | CT (detik) | Dandori (menit) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2026-12-01 | MC-01 | P-001 | Pagi | 800 | 30 | 15 |
+
+Tanggal boleh sel tanggal Excel, teks `YYYY-MM-DD`, atau `DD/MM/YYYY`. CT kosong = CT item; Dandori kosong = 0. Kode dan nama shift tidak peka huruf besar/kecil. Field `line` di pratinjau adalah nomor baris di Excel.
+
+Pesan per baris: tanggal kosong/tidak valid/di luar bulan; mesin, part, atau shift tidak ditemukan atau nonaktif; part tidak terdaftar di mesin (`machine_items`); rencana bukan bilangan bulat > 0; CT ≤ 0; dandori bukan bilangan bulat ≥ 0; duplikat tanggal + mesin + shift di berkas yang sama.
+
+Berkas contoh untuk kelas (bulan `2026-12`), dibuat `npm run contoh:rencana`:
+
+| Berkas | Isi |
+| --- | --- |
+| `docs/contoh/rencana-2026-12-bersih.xlsx` | 81 baris benar |
+| `docs/contoh/rencana-2026-12-bermasalah.xlsx` | 81 baris, 8 bermasalah: baris 5 (mesin MC-09), 9 (part tidak terdaftar di mesin), 14 (di luar bulan), 20 (rencana 0), 26 (shift Sore), 31 (part nonaktif), 37 (CT bukan angka), 42 (duplikat baris 40) |
+
+### Work order harian
+
+`POST /work-orders/generate { productionDate }` membuat WO `DRAFT` dari rencana tanggal itu; aman dipanggil ulang (baris yang sudah punya WO dilewati). Nomor `PROD-YYYYMMDD-NNNN` dibuat BE, berurutan per tanggal (advisory lock per tanggal, aman untuk request bersamaan).
+
+| Dari | Aksi | Ke | Izin |
+| --- | --- | --- | --- |
+| DRAFT | `submit` | WAITING_APPROVAL | `workorder:write` |
+| WAITING_APPROVAL | `approve` | APPROVED | `workorder:approve` |
+| WAITING_APPROVAL | `reject` + alasan | REJECTED | `workorder:approve` |
+| DRAFT, WAITING_APPROVAL, APPROVED, IN_PROGRESS | `cancel` + alasan | CANCELLED | `workorder:approve` |
+| APPROVED | start shift | IN_PROGRESS | `production:operate` |
+| IN_PROGRESS | finish shift | FINISHED | `production:operate` |
+
+Tabelnya ada di `WO_ACTIONS` (`src/constants.js`); route, service, dan pesan error membacanya. Perpindahan lain → `409 INVALID_TRANSITION` (`details: { status, action }`). Alasan kosong atau hanya spasi → `400 REASON_REQUIRED` (diperiksa sebelum status). Baris WO dikunci (`SELECT … FOR UPDATE`), jadi dua Supervisor yang menekan Setujui bersamaan: satu berhasil, satu `INVALID_TRANSITION`. Setiap perpindahan dicatat di `work_order_histories` dan dikirim sebagai `history` di `GET /work-orders/:id`. Membatalkan WO `IN_PROGRESS` ikut menutup sesi shift-nya.
+
+Bentuk WO tetap seperti P5 (`planQty`, objek `machine` dan `item`), ditambah `shiftId`, `shift`, `plannedCtSec`, `plannedDandoriMin`, `monthlyPlanId`, `statusReason`. Materi FE P06 memakai nama datar (`machineCode`, `partNumber`, `plannedQty`); pemetaannya di `src/api/workOrders.js` FE.
+
+### Sesi shift dan Socket.IO `/production`
+
+| Langkah | Jalur | Yang terjadi |
+| --- | --- | --- |
+| Start shift | `POST /shift-sessions { workOrderId }` | Sesi dibuat, WO `IN_PROGRESS`, keadaan `RUNNING`, output 0. Mesin masih punya sesi terbuka → `409 MACHINE_BUSY` dengan `details.shiftSessionId` |
+| Masuk room | socket `join { shiftSessionId }` | Ack `{ ok: true, output, state, since }`. Kirim lagi setiap kali tersambung |
+| Shoot | socket `shoot { messageId, shiftSessionId, occurredAt }` | Satu baris `production_cycles`; ack `{ ok: true, output }` setelah COMMIT |
+| Finish shift | `POST /shift-sessions/:id/finish` | Sesi ditutup, keadaan `IDLE`, WO `FINISHED` |
+
+Socket.IO memakai host dan port yang sama dengan REST. Token dikirim di handshake (`auth: (cb) => cb({ token })`), bukan cookie. Handshake ditolak → `connect_error` dengan `err.message` `UNAUTHENTICATED`, `TOKEN_EXPIRED`, `TOKEN_INVALID`, `USER_INACTIVE`, atau `FORBIDDEN`. Origin FE harus ada di `CORS_ORIGIN` (dipakai REST dan Socket.IO).
+
+Aturan Shoot:
+
+- **Idempoten per `messageId`**: kiriman ulang dijawab `{ ok: true, output, duplicate: true }` dengan output setelah kiriman pertama, tanpa menyimpan lagi, juga setelah sesi ditutup (agar antrean P7 bisa dikosongkan).
+- **Berurutan per sesi**: baris sesi dikunci (`SELECT … FOR UPDATE`), jadi Shoot yang datang bersamaan mendapat output unik dan berurutan. `shift_sessions.output` selalu sama dengan `COUNT(*)` siklus sesi itu.
+- Ack gagal `{ ok: false, error: { code, message } }`: `VALIDATION_ERROR`, `NOT_FOUND` (sesi tidak ada atau mesin lain), `SESSION_CLOSED`, `MACHINE_NOT_RUNNING`, `INVALID_TIME` (lebih dari 60 detik di masa depan, atau sebelum shift dimulai dengan toleransi 60 detik untuk selisih jam tablet), `LATE_EVENT` (P7).
+
+Cek cepat jumlah Shoot di basis data (kasus uji "Shoot 10 kali → output 10"):
+
+```sql
+SELECT shift_session_id, COUNT(*) FROM production_cycles GROUP BY 1;
+SELECT id, output FROM shift_sessions;
+```
+
+Belum ada (P7 dan seterusnya): event `state` (abnormality, break, setup), `POST /shift-sessions/:id/defects`, namespace `/andon`.
+
 ## Variabel lingkungan
 
 Lihat `.env.example`. Yang perlu diperhatikan:
 
 - `ACCESS_TOKEN_TTL`: materi P5 memakai `15m`. Starter FE saat ini belum memakai refresh token (kontrak FE: 8 jam), jadi untuk dipakai bersama FE isi `8h`. Ganti ke `15m` setelah FE memakai refresh token. Untuk menguji `TOKEN_EXPIRED`, isi `10s`.
-- `CORS_ORIGIN`: daftar origin FE dipisah koma. Jangan `*`.
+- `CORS_ORIGIN`: daftar origin FE dipisah koma, untuk REST dan Socket.IO. Jangan `*`.
 - `COOKIE_SECURE`: bila kosong, otomatis `true` saat `NODE_ENV=production` dan `false` selain itu.
 
 ## Rilis ke staging
 
 1. Isi variabel lingkungan di host: `NODE_ENV=production`, `DATABASE_URL` (NeonDB: akhiri dengan `?sslmode=require`), `JWT_ACCESS_SECRET`, `ACCESS_TOKEN_TTL`, `REFRESH_TOKEN_TTL_DAYS`, `CORS_ORIGIN`.
 2. `npm run db:migrate` **sebelum** aplikasi baru menyala.
-3. Seeder hanya sekali di awal: `npm run db:seed`.
+3. Seeder hanya sekali di awal: `npm run db:seed`. Basis data yang sudah di-seed di P5 cukup menjalankan `npm run db:seed:p6` untuk work order contoh P6.
+4. Uji `GET /health` dan jalankan koleksi Postman dengan `baseUrl` staging.
+5. Socket.IO memakai port yang sama. Bila ada proxy di depan aplikasi, pastikan WebSocket diteruskan (header `Upgrade` dan `Connection` untuk path `/socket.io/`); tanpa itu Socket.IO tetap jalan lewat long-polling, tetapi lebih berat.
 
 Basis data yang sudah di-seed sebelum migrasi `…06`–`…09` mendapat nilai pengisi: NIK `TMP-<id>` untuk pengguna lama, dan nilai bawaan `causeGroup`/`action`/`standardMinutes` untuk baris yang bukan dari seeder. Admin perlu memeriksa dan menggantinya. Daftar `machine_items` diisi dari pasangan mesin–item di work order yang ada.
-4. Uji `GET /health` dan jalankan koleksi Postman dengan `baseUrl` staging.
+
+Migrasi P6 (`…16000001`–`…16000003`) mengisi `planned_ct_sec` WO lama dari CT item; `shift_id` WO lama dibiarkan kosong.
 
 ## Menyambungkan dengan FE
 

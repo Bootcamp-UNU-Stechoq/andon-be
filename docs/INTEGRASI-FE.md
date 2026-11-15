@@ -8,7 +8,9 @@ Starter FE (`dashboard-starter`) sudah ditulis untuk BE dengan kontrak `docs/KON
 2. Di repo FE, isi `.env`: `VITE_API_URL=http://localhost:3000`, lalu `pnpm dev` (bukan `pnpm dev:all`, karena itu juga menyalakan API tiruan di port 3000).
 3. Login dengan akun uji, kata sandi `password123`: `admin@contoh.id`, `supervisor@contoh.id`, `operator@contoh.id`, `display@contoh.id`.
 
-Socket.IO (`/production`, `/andon`), sesi shift, dan laporan belum ada di BE ini (materi P6–P10). Halaman Playground, Andon live, dan Analitik masih butuh API tiruan untuk bagian itu.
+Sejak P6, BE ini juga melayani rencana bulanan, aksi work order, sesi shift, dan Socket.IO `/production` (`join`, `shoot`). Yang belum ada (P7–P10): event `state`, `POST /shift-sessions/:id/defects`, namespace `/andon`, dan laporan. Halaman Andon live dan Analitik masih butuh API tiruan.
+
+Socket.IO tersambung langsung ke `VITE_API_URL` (tidak lewat proxy Vite), jadi origin FE harus ada di `CORS_ORIGIN` BE.
 
 ## Bedanya dengan kontrak FE
 
@@ -27,13 +29,19 @@ Socket.IO (`/production`, `/andon`), sesi shift, dan laporan belum ada di BE ini
 | 409 di form | Kode → field di halaman | Kode sama dengan `CONFLICT_FIELDS` tiap halaman | Tidak ada |
 | `/roles` | Hanya dibaca | Bisa diubah Admin (`PATCH`), `409 ROLE_IN_USE` | Tidak ada |
 
+| Work order (P6) | `planQty`, objek `machine`, `item` | Sama, ditambah `shift`, `shiftId`, `plannedCtSec`, `plannedDandoriMin`, `monthlyPlanId`, `statusReason`; detail berisi `history` | Materi FE P06 memakai `machineCode`, `partNumber`, `plannedQty`: petakan di `src/api/workOrders.js` |
+| Sesi shift (P6) | `{ id, workOrderId, machineId, startedAt, finishedAt }` | Ditambah `operatorId`, `state`, `stateSince`, `output`, `workOrder` | Tidak ada |
+| Ack `join` (P6) | `{ ok: true }` | `{ ok: true, output, state, since }` | Tidak ada; bisa dipakai memulihkan layar |
+| `connect_error` socket (P6) | `UNAUTHENTICATED`, `FORBIDDEN` | Ditambah `TOKEN_EXPIRED`, `TOKEN_INVALID`, `USER_INACTIVE` | Perlakukan sama dengan `SESSION_ENDED` REST (patch 1, `src/realtime/socket.js`) |
+| Rencana bulanan (P6) | - | `POST /monthly-plans/preview` dan `/commit` (multipart `file` + `month`), `422 PLAN_HAS_ERRORS` | Jangan set `Content-Type` manual; biarkan Axios mengatur dari `FormData` |
+
 Kode 409 per entitas: `SHIFT_NAME_TAKEN`, `SHIFT_OVERLAP`, `MACHINE_CODE_TAKEN`, `ITEM_PART_NUMBER_TAKEN`, `ABNORMALITY_CODE_TAKEN`, `PRODUCTION_SETUP_CODE_TAKEN`, `DEFECT_CODE_TAKEN`, `USER_NIK_TAKEN`, `USER_EMAIL_TAKEN`, `ROLE_NAME_TAKEN`, `ROLE_IN_USE`.
 
 ## Patch 1 (wajib): token habis diarahkan ke login
 
 Tanpa ini, setelah token habis FE menampilkan error di setiap halaman alih-alih kembali ke login.
 
-`src/api/client.js`
+`src/api/client.js` dan (sejak P6) `src/realtime/socket.js`
 
 ```js
 // Sebelum
@@ -42,6 +50,8 @@ const SESSION_ENDED = ['UNAUTHENTICATED', 'TOKEN_INVALID']
 // Sesudah
 const SESSION_ENDED = ['UNAUTHENTICATED', 'TOKEN_INVALID', 'TOKEN_EXPIRED', 'USER_INACTIVE']
 ```
+
+Di `socket.js`, kode ini dibaca dari `err.message` pada `connect_error`.
 
 `USER_INACTIVE` dikirim bila akun dinonaktifkan admin saat pengguna masih login.
 
