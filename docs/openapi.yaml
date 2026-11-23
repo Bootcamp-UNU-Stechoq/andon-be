@@ -439,7 +439,7 @@ paths:
       parameters:
         - { in: query, name: status, schema: { $ref: '#/components/schemas/WorkOrderStatus' } }
         - { in: query, name: productionDate, schema: { type: string, format: date } }
-        - { in: query, name: search, schema: { type: string }, description: Bagian nomor WO }
+        - { in: query, name: search, schema: { type: string }, description: Nomor WO, kode atau nama mesin, atau nomor atau nama part }
         - { in: query, name: machineId, schema: { type: integer } }
         - { $ref: '#/components/parameters/page' }
         - { $ref: '#/components/parameters/limit' }

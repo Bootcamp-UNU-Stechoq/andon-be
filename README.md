@@ -9,9 +9,15 @@ Isi:
 - CRUD 8 masterdata lewat satu `crud.factory`: shift, mesin, item, abnormality, setup produksi, defect, pengguna, peran
 - `GET /work-orders` dengan filter baris: tanpa izin `workorder:read_all` (Operator), hanya mesin yang dipegang
 - P6: rencana bulanan dari Excel (pratinjau per baris, simpan semua atau tidak sama sekali), work order harian dengan alur persetujuan dan riwayat status, start/finish shift lewat REST, dan Shoot lewat Socket.IO `/production` dengan ack
-- OpenAPI di `/api/docs`, koleksi Postman, dan 87 tes otomatis
+- OpenAPI di `/api/docs`, koleksi Postman, dan suite tes otomatis
 
 Stack: Node.js 20+, Express 5, Sequelize 6, PostgreSQL, Zod, bcryptjs, jsonwebtoken, Socket.IO 4, multer, ExcelJS. ES Module, seperti project P4.
+
+## Progres P02–P06
+
+- [Kasus uji dan matriks QA](docs/QA-P02-P06.md) mencakup alur dashboard, autentikasi, masterdata, dan Playground.
+- [Latihan mandiri P04](latihan/p04/README.md) berisi CRUD produk dan autentikasi dengan database terpisah serta koleksi Postman.
+- Jalankan bersama branch `feat/p02-p06-integrated` di dashboard untuk latihan Vue P03 dan alur tim P05–P06.
 
 ## Menjalankan di laptop
 
@@ -180,7 +186,7 @@ Belum ada (P7 dan seterusnya): event `state` (abnormality, break, setup), `POST 
 
 Lihat `.env.example`. Yang perlu diperhatikan:
 
-- `ACCESS_TOKEN_TTL`: materi P5 memakai `15m`. Starter FE saat ini belum memakai refresh token (kontrak FE: 8 jam), jadi untuk dipakai bersama FE isi `8h`. Ganti ke `15m` setelah FE memakai refresh token. Untuk menguji `TOKEN_EXPIRED`, isi `10s`.
+- `ACCESS_TOKEN_TTL`: materi P5 memakai `15m`. Dashboard pada branch integrasi mendukung refresh. Bawaan `8h` juga kompatibel dengan starter FE lama. Untuk menguji `TOKEN_EXPIRED`, isi `10s`.
 - `CORS_ORIGIN`: daftar origin FE dipisah koma, untuk REST dan Socket.IO. Jangan `*`.
 - `COOKIE_SECURE`: bila kosong, otomatis `true` saat `NODE_ENV=production` dan `false` selain itu.
 

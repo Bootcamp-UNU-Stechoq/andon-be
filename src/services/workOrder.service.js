@@ -42,7 +42,11 @@ export async function list(actor, permissions, query = {}) {
   const where = await machineScope(actor, permissions, query.machineId);
   if (query.status) where.status = String(query.status);
   if (query.productionDate) where.productionDate = String(query.productionDate);
-  if (query.search) where.number = { [Op.iLike]: `%${String(query.search).trim()}%` };
+  const search = String(query.search ?? '').trim();
+  if (search) {
+    where[Op.or] = ['number', '$machine.code$', '$machine.name$', '$item.part_number$', '$item.part_name$']
+      .map((field) => ({ [field]: { [Op.iLike]: `%${search}%` } }));
+  }
 
   const { rows, count } = await WorkOrder.findAndCountAll({
     where,

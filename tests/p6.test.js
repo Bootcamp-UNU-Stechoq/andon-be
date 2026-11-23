@@ -286,6 +286,19 @@ describe('Work order: bentuk dari rencana, buat, dan alur status', () => {
     expect(res.body.data.status).toBe('CANCELLED');
   });
 
+  it('pencarian mesin dan part mempertahankan pembatasan mesin Operator', async () => {
+    const result = await api.get('/api/v1/work-orders').set(bearer(operator));
+    const knownOrder = result.body.data[0];
+    expect(knownOrder).toBeDefined();
+    for (const search of [knownOrder.machine.code, knownOrder.item.partNumber]) {
+      const res = await api.get('/api/v1/work-orders')
+        .query({ search, limit: 100 }).set(bearer(operator));
+      expect(res.status).toBe(200);
+      expect(res.body.data.map((wo) => wo.id)).toContain(knownOrder.id);
+      expect(res.body.data.every((wo) => [1, 2].includes(wo.machineId))).toBe(true);
+    }
+  });
+
   it('daftar WO bisa disaring status, tanggal, dan nomor', async () => {
     const res = await api.get('/api/v1/work-orders?productionDate=2027-03-01&search=20270301-0002&status=DRAFT').set(bearer(supervisor));
     expect(res.body.data.map((wo) => wo.number)).toEqual(['PROD-20270301-0002']);

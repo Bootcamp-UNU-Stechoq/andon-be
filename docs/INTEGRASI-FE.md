@@ -12,7 +12,13 @@ Sejak P6, BE ini juga melayani rencana bulanan, aksi work order, sesi shift, dan
 
 Socket.IO tersambung langsung ke `VITE_API_URL` (tidak lewat proxy Vite), jadi origin FE harus ada di `CORS_ORIGIN` BE.
 
-## Bedanya dengan kontrak FE
+## Branch integrasi P02–P06
+
+Dashboard `feat/p02-p06-integrated` sudah memakai refresh cookie, mengulang request saat token habis, serta memulihkan koneksi Socket.IO dengan token baru. Delapan halaman masterdata memakai field dan izin dari backend.
+
+Untuk menjalankan refresh di staging, gunakan HTTPS dan sajikan FE dan API dari situs yang sama agar cookie `SameSite=Lax` ikut terkirim. Daftarkan origin FE di `CORS_ORIGIN`.
+
+## Referensi untuk starter FE lama
 
 | Hal | Kontrak FE | BE ini | Dampak ke FE |
 | --- | --- | --- | --- |
