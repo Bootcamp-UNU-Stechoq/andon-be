@@ -124,7 +124,7 @@ module.exports = {
 
   async down(queryInterface) {
     // Urutan terbalik dari up karena foreign key
-    for (const table of ['refresh_tokens', 'production_cycles', 'shift_sessions', 'work_order_histories', 'work_orders', 'monthly_plans', 'machine_items', 'defects', 'production_setups', 'abnormalities', 'items', 'shifts', 'user_machines', 'users', 'machines', 'role_permissions', 'roles']) {
+    for (const table of ['refresh_tokens', 'ingest_errors', 'machine_connections', 'defect_logs', 'downtime_logs', 'production_cycles', 'machine_state_logs', 'shift_sessions', 'work_order_histories', 'work_orders', 'monthly_plans', 'machine_items', 'defects', 'production_setups', 'abnormalities', 'items', 'shifts', 'user_machines', 'users', 'machines', 'role_permissions', 'roles']) {
       await queryInterface.bulkDelete(table, null, {});
     }
   },

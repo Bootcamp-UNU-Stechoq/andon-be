@@ -41,5 +41,34 @@ export const WO_ACTIONS = {
   },
 };
 
-/** Keadaan mesin selama sesi shift. P6 hanya RUNNING (setelah start) dan IDLE (setelah finish). */
+/** Keadaan mesin selama sesi shift. RUNNING setelah start, IDLE setelah finish (P6); STOP/BREAK/SETUP lewat event `state` (P7). */
 export const MACHINE_STATES = ['IDLE', 'RUNNING', 'STOP', 'BREAK', 'SETUP'];
+
+export const MACHINE_STATE_LABELS = { IDLE: 'Idle', RUNNING: 'Produksi', STOP: 'Abnormality', BREAK: 'Break', SETUP: 'Dandori' };
+
+/** Jenis jeda di downtime_logs. Break ikut dicatat, tetapi bukan downtime di OEE (terjadwal). */
+export const DOWNTIME_TYPES = ['ABNORMALITY', 'BREAK', 'SETUP'];
+
+/** Keadaan mesin selama jeda berjenis tertentu. */
+export const DOWNTIME_STATE = { ABNORMALITY: 'STOP', BREAK: 'BREAK', SETUP: 'SETUP' };
+
+/**
+ * Tabel perpindahan keadaan mesin (P7), dipakai event socket `state`.
+ * Start shift (→ RUNNING) dan finish shift (→ IDLE) lewat REST, tidak ada di sini.
+ * STOP, BREAK, dan SETUP hanya bisa dimasuki dari RUNNING, jadi dua jeda
+ * tidak mungkin berjalan bersamaan. FE menyalin aturan yang sama di
+ * src/config/machineActions.js.
+ *
+ *   downtimeType  membuka satu baris downtime_logs
+ *   requires      field wajib di payload (id masterdata aktif)
+ */
+export const STATE_RULES = {
+  ABNORMALITY_START: { from: 'RUNNING', to: 'STOP', downtimeType: 'ABNORMALITY', requires: 'abnormalityId', label: 'Mulai abnormality' },
+  ABNORMALITY_END: { from: 'STOP', to: 'RUNNING', label: 'Selesai abnormality' },
+  BREAK_START: { from: 'RUNNING', to: 'BREAK', downtimeType: 'BREAK', label: 'Mulai break' },
+  BREAK_END: { from: 'BREAK', to: 'RUNNING', label: 'Selesai break' },
+  SETUP_START: { from: 'RUNNING', to: 'SETUP', downtimeType: 'SETUP', requires: 'productionSetupId', label: 'Mulai dandori' },
+  SETUP_END: { from: 'SETUP', to: 'RUNNING', label: 'Selesai dandori' },
+};
+
+export const STATE_EVENTS = Object.keys(STATE_RULES);

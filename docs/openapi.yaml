@@ -220,10 +220,27 @@ components:
         operatorId: { type: integer, nullable: true }
         startedAt: { type: string, format: date-time }
         finishedAt: { type: string, format: date-time, nullable: true }
-        state: { type: string, enum: [IDLE, RUNNING, STOP, BREAK, SETUP], description: 'RUNNING setelah start, IDLE setelah finish (STOP/BREAK/SETUP di P7)' }
+        state: { type: string, enum: [IDLE, RUNNING, STOP, BREAK, SETUP], description: 'RUNNING setelah start, IDLE setelah finish; STOP/BREAK/SETUP lewat event socket `state` (P7)' }
         stateSince: { type: string, format: date-time }
         output: { type: integer, description: Jumlah Shoot tersimpan }
+        ng: { type: integer, description: 'Total NG tercatat (P7, defect_logs)' }
+        totals:
+          type: object
+          description: 'Detik keadaan STOP, BREAK, SETUP yang SUDAH selesai (P7). Keadaan yang sedang berjalan dihitung dari state + stateSince.'
+          properties: { STOP: { type: number }, BREAK: { type: number }, SETUP: { type: number } }
         workOrder: { $ref: '#/components/schemas/WorkOrder' }
+    DefectLog:
+      type: object
+      properties:
+        id: { type: integer }
+        shiftSessionId: { type: integer }
+        defectId: { type: integer }
+        qty: { type: integer }
+        note: { type: string, nullable: true }
+        occurredAt: { type: string, format: date-time }
+        createdAt: { type: string, format: date-time }
+        ngTotal: { type: integer, description: Total NG sesi setelah laporan ini }
+        defect: { type: object, properties: { id: { type: integer }, code: { type: string }, name: { type: string } } }
   responses:
     Unauthorized: { description: 'Belum login (UNAUTHENTICATED), token rusak (TOKEN_INVALID), kedaluwarsa (TOKEN_EXPIRED), atau akun sudah dinonaktifkan (USER_INACTIVE)', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
     Forbidden: { description: Tidak punya izin (FORBIDDEN), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
@@ -588,11 +605,38 @@ paths:
     post:
       tags: [Sesi shift]
       summary: Finish shift (production:operate)
-      description: Sesi ditutup, keadaan IDLE, WO menjadi FINISHED.
+      description: Sesi ditutup, keadaan IDLE, WO menjadi FINISHED. Keadaan dan jeda yang masih berjalan (misalnya finish saat Break) ikut ditutup.
       responses:
         '200': { $ref: '#/components/responses/SessionOk' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: SESSION_CLOSED }
+  /shift-sessions/{id}/defects:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    post:
+      tags: [Sesi shift]
+      summary: Input NG (production:operate, P7)
+      description: |
+        Lewat REST, bukan antrean socket, agar aturan "total NG tidak melebihi actual"
+        bisa ditolak seketika di depan operator. Baris sesi dikunci, sehingga dua laporan
+        bersamaan tidak sama-sama lolos.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [defectId, qty]
+              properties:
+                defectId: { type: integer, example: 1, description: Defect aktif dari masterdata }
+                qty: { type: integer, minimum: 1, example: 2 }
+                note: { type: string, maxLength: 500, nullable: true }
+      responses:
+        '201': { description: Tersimpan, content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/DefectLog' } } } } } }
+        '400': { description: 'VALIDATION_ERROR per field (termasuk defectId yang tidak ada atau nonaktif)' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: SESSION_CLOSED }
+        '422': { description: 'NG_EXCEEDS_ACTUAL: pesan berisi sisa maksimal; details { actual, ng, maxQty }' }
 
 x-socketio:
   description: |
@@ -605,11 +649,32 @@ x-socketio:
 
     | Event | Payload | Ack sukses |
     | --- | --- | --- |
-    | join | { shiftSessionId } | { ok: true, output, state, since } |
+    | join | { shiftSessionId } | { ok: true, output, ng, state, since, totals } |
     | shoot | { messageId (UUID), shiftSessionId, occurredAt (ISO 8601) } | { ok: true, output } |
+    | state (P7) | { messageId, shiftSessionId, event, occurredAt, abnormalityId?, productionSetupId? } | { ok: true, state, since } |
 
-    Kiriman ulang `shoot` dengan messageId yang sama: { ok: true, output, duplicate: true }
-    (output setelah kiriman pertama), tanpa menyimpan lagi.
-    Ack gagal: { ok: false, error: { code, message } } dengan code VALIDATION_ERROR, NOT_FOUND,
-    SESSION_CLOSED, MACHINE_NOT_RUNNING, INVALID_TIME (lebih dari 60 detik di masa depan
-    atau sebelum shift dimulai), LATE_EVENT, FORBIDDEN, INTERNAL_ERROR.
+    Event `state` (tabel STATE_RULES di src/constants.js):
+
+    | event | dari | ke | wajib |
+    | --- | --- | --- | --- |
+    | ABNORMALITY_START | RUNNING | STOP | abnormalityId (abnormality aktif) |
+    | ABNORMALITY_END | STOP | RUNNING | |
+    | BREAK_START | RUNNING | BREAK | |
+    | BREAK_END | BREAK | RUNNING | |
+    | SETUP_START | RUNNING | SETUP | productionSetupId (setup produksi aktif) |
+    | SETUP_END | SETUP | RUNNING | |
+
+    Kiriman ulang messageId yang sama dijawab seperti kiriman pertama ditambah `duplicate: true`,
+    tanpa menyimpan lagi, juga setelah sesi ditutup. Event tanpa fungsi ack diabaikan.
+    Event satu sesi diproses berurutan sesuai urutan datang.
+
+    Ack gagal: { ok: false, error: { code, message, details? } } dengan code
+    VALIDATION_ERROR, NOT_FOUND (sesi, abnormality, atau setup tidak ada / nonaktif),
+    SESSION_CLOSED, INVALID_TRANSITION (event tidak sah untuk keadaan sekarang; details { state, event }),
+    MACHINE_NOT_RUNNING (Shoot yang waktunya tidak jatuh di segmen RUNNING),
+    INVALID_TIME (lebih dari 60 detik di masa depan atau sebelum shift dimulai),
+    LATE_EVENT (event state lebih awal dari keadaan berjalan), FORBIDDEN, INTERNAL_ERROR.
+    Penolakan dicatat di tabel ingest_errors.
+
+    Status koneksi: `join` menandai mesin tersambung di machine_connections; saat socket
+    terakhir di room mesin putus, mesin ditandai terputus (pingInterval 5 s, pingTimeout 10 s).

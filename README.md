@@ -1,6 +1,6 @@
-# Andon Backend · P5–P6
+# Andon Backend · P5–P7
 
-BE untuk dashboard Andon OEE, sesuai modul **P5 · Autentikasi, Hak Akses & Masterdata**, **P6 · Work Order & Playground**, dan kontrak API di repo FE (`dashboard-starter`).
+BE untuk dashboard Andon OEE, sesuai modul **P5 · Autentikasi, Hak Akses & Masterdata**, **P6 · Work Order & Playground**, **P7 · Mesin Keadaan & Layanan Ingest**, dan kontrak API di repo FE (`dashboard-starter`).
 
 Isi:
 
@@ -9,13 +9,15 @@ Isi:
 - CRUD 8 masterdata lewat satu `crud.factory`: shift, mesin, item, abnormality, setup produksi, defect, pengguna, peran
 - `GET /work-orders` dengan filter baris: tanpa izin `workorder:read_all` (Operator), hanya mesin yang dipegang
 - P6: rencana bulanan dari Excel (pratinjau per baris, simpan semua atau tidak sama sekali), work order harian dengan alur persetujuan dan riwayat status, start/finish shift lewat REST, dan Shoot lewat Socket.IO `/production` dengan ack
+- P7: mesin keadaan (abnormality, break, dandori) lewat event `state` yang idempoten dan berurutan, log keadaan dan downtime, CT aktual dari view `v_cycle_ct`, input NG lewat REST, status koneksi Playground, dan pencatatan event yang ditolak
 - OpenAPI di `/api/docs`, koleksi Postman, dan suite tes otomatis
 
 Stack: Node.js 20+, Express 5, Sequelize 6, PostgreSQL, Zod, bcryptjs, jsonwebtoken, Socket.IO 4, multer, ExcelJS. ES Module, seperti project P4.
 
-## Progres P02–P06
+## Progres P02–P07
 
 - [Kasus uji dan matriks QA](docs/QA-P02-P06.md) mencakup alur dashboard, autentikasi, masterdata, dan Playground.
+- [Kasus uji P7](docs/QA-P07.md): mesin keadaan, idempotensi, NG, status koneksi, dan SQL pembuktian untuk Playground.
 - [Latihan mandiri P04](latihan/p04/README.md) berisi CRUD produk dan autentikasi dengan database terpisah serta koleksi Postman.
 - Jalankan bersama branch `feat/p02-p06-integrated` di dashboard untuk latihan Vue P03 dan alur tim P05–P06.
 
@@ -65,11 +67,14 @@ src/
   models/        index.js: semua model dan relasinya
   repositories/  query yang dipakai ulang (izin pengguna, mesin milik pengguna, item per mesin)
   services/      logika: token, auth, crud.factory, masterdata, work order, rencana bulanan
-                 (planWorkbook: baca .xlsx), sesi shift + Shoot, shiftTime
-  realtime/      Socket.IO: handshake (socketAuth), namespace /production
+                 (planWorkbook: baca .xlsx), sesi shift + input NG, shiftTime,
+                 machineState (tabel transisi, log keadaan dan downtime)
+    handlers/    event socket: cycle.handler (shoot), state.handler (state), schemas (Zod per event)
+  realtime/      Socket.IO: handshake (socketAuth), namespace /production (dispatcher + antrean per sesi)
   validators/    schema Zod (aturannya sama dengan form FE)
   constants.js   daftar tetap: kelompok penyebab abnormality, tindakan defect,
-                 status dan aksi work order (WO_ACTIONS), keadaan mesin
+                 status dan aksi work order (WO_ACTIONS), keadaan mesin dan
+                 tabel transisinya (STATE_RULES)
   controllers/   baca request → panggil service → kirim respons
   routes/        URL + middleware: authenticate → authorize → controller
   middleware/    authenticate, authorize, validate, errorHandler
@@ -99,6 +104,7 @@ Semua di `/api/v1`. Respons sukses `{ data }` atau `{ data, meta }`; error `{ er
 | GET | `/monthly-plans?month=`, `/monthly-plans/template` | `workorder:write` |
 | POST | `/monthly-plans/preview`, `/monthly-plans/commit` (multipart `file` + `month`) | `workorder:write` |
 | GET, POST | `/shift-sessions` (`?open=true`), `/shift-sessions/:id`, `/shift-sessions/:id/finish` | `production:operate`, hanya mesin yang dipegang |
+| POST | `/shift-sessions/:id/defects` (input NG, P7) | `production:operate`, hanya mesin yang dipegang |
 
 Izin dibaca dari basis data per pengguna di setiap request, bukan dari token. Akibatnya pengguna yang dinonaktifkan langsung ditolak (`401 USER_INACTIVE`) walau access token-nya belum habis, dan perubahan peran langsung berlaku.
 
@@ -171,7 +177,7 @@ Aturan Shoot:
 
 - **Idempoten per `messageId`**: kiriman ulang dijawab `{ ok: true, output, duplicate: true }` dengan output setelah kiriman pertama, tanpa menyimpan lagi, juga setelah sesi ditutup (agar antrean P7 bisa dikosongkan).
 - **Berurutan per sesi**: baris sesi dikunci (`SELECT … FOR UPDATE`), jadi Shoot yang datang bersamaan mendapat output unik dan berurutan. `shift_sessions.output` selalu sama dengan `COUNT(*)` siklus sesi itu.
-- Ack gagal `{ ok: false, error: { code, message } }`: `VALIDATION_ERROR`, `NOT_FOUND` (sesi tidak ada atau mesin lain), `SESSION_CLOSED`, `MACHINE_NOT_RUNNING`, `INVALID_TIME` (lebih dari 60 detik di masa depan, atau sebelum shift dimulai dengan toleransi 60 detik untuk selisih jam tablet), `LATE_EVENT` (P7).
+- Ack gagal `{ ok: false, error: { code, message } }`: `VALIDATION_ERROR`, `NOT_FOUND` (sesi tidak ada atau mesin lain), `SESSION_CLOSED`, `MACHINE_NOT_RUNNING`, `INVALID_TIME` (lebih dari 60 detik di masa depan, atau sebelum shift dimulai dengan toleransi 60 detik untuk selisih jam tablet).
 
 Cek cepat jumlah Shoot di basis data (kasus uji "Shoot 10 kali → output 10"):
 
@@ -180,7 +186,69 @@ SELECT shift_session_id, COUNT(*) FROM production_cycles GROUP BY 1;
 SELECT id, output FROM shift_sessions;
 ```
 
-Belum ada (P7 dan seterusnya): event `state` (abnormality, break, setup), `POST /shift-sessions/:id/defects`, namespace `/andon`.
+## P7: mesin keadaan dan layanan ingest
+
+Migrasi `…30000001` menambah `machine_state_logs`, `downtime_logs`, `defect_logs`, `machine_connections`, `ingest_errors`, kolom `production_cycles.state_log_id`, dan view `v_cycle_ct`. Sesi P6 yang masih terbuka saat migrasi mendapat baris keadaan berjalannya. Jalankan `npm run db:migrate`.
+
+### Event `state` di `/production`
+
+Mesin selalu berada di tepat satu keadaan. Setiap perpindahan menutup satu baris `machine_state_logs` dan membuka berikutnya, sehingga durasi tiap keadaan bisa dijumlahkan dari log. Start shift (→ `RUNNING`) dan finish shift (→ `IDLE`) tetap lewat REST.
+
+| `event` | Dari | Ke | Wajib | `downtime_logs` |
+| --- | --- | --- | --- | --- |
+| `ABNORMALITY_START` | RUNNING | STOP | `abnormalityId` (aktif) | buka `ABNORMALITY` |
+| `ABNORMALITY_END` | STOP | RUNNING | | tutup + `duration_sec` |
+| `BREAK_START` | RUNNING | BREAK | | buka `BREAK` |
+| `BREAK_END` | BREAK | RUNNING | | tutup |
+| `SETUP_START` | RUNNING | SETUP | `productionSetupId` (aktif) | buka `SETUP` |
+| `SETUP_END` | SETUP | RUNNING | | tutup |
+
+Payload `{ messageId, shiftSessionId, event, occurredAt, abnormalityId?, productionSetupId? }`, ack `{ ok: true, state, since }`. Tabelnya `STATE_RULES` di `src/constants.js`; FE menyalinnya di `src/config/machineActions.js`.
+
+| Masalah | Penangkal di BE |
+| --- | --- |
+| Event ganda (ack hilang, Playground kirim ulang) | `message_id` unik di `production_cycles` dan `machine_state_logs`, dicek sebelum validasi transisi. Kiriman ulang dijawab sama + `duplicate: true`, juga setelah sesi ditutup |
+| Event terlambat (antrean dikirim setelah koneksi pulih) | Semua perhitungan memakai `occurredAt` dari tablet. Shoot terlambat masuk ke segmen RUNNING tempat waktunya jatuh; event `state` yang lebih awal dari keadaan berjalan ditolak `LATE_EVENT` |
+| Urutan tertukar (handler async berjalan bersamaan, dua tablet satu mesin) | Antrean per sesi di `src/realtime/production.js`, dipasang seketika saat event tiba; ditambah kunci baris sesi di transaksi |
+| Server mati di tengah jalan | Ack baru dikirim setelah COMMIT; Playground menyimpan event yang belum di-ack di `localStorage` dan mengirim ulang dengan `messageId` sama |
+
+Kode ack gagal: `INVALID_TRANSITION` (`details: { state, event }`), `MACHINE_NOT_RUNNING`, `LATE_EVENT`, `INVALID_TIME`, `SESSION_CLOSED`, `NOT_FOUND` (sesi, atau jenis abnormality/setup tidak ada atau nonaktif), `VALIDATION_ERROR`. Semua penolakan dicatat di `ingest_errors` (event, payload, kode, pesan, pengguna). Event tanpa fungsi ack diabaikan.
+
+`join` kini menjawab `{ ok: true, output, ng, state, since, totals }`, dan `GET /shift-sessions/:id` membawa `ng` dan `totals` (detik STOP/BREAK/SETUP yang sudah selesai), sehingga Playground bisa memulihkan panel ringkasan setelah halaman dimuat ulang. Finish shift (dan batal WO yang sedang berjalan) menutup keadaan dan jeda yang masih terbuka.
+
+### CT aktual dan downtime dibaca dari log
+
+CT aktual tidak disimpan saat Shoot tiba (Shoot terlambat akan merusak CT Shoot sesudahnya), tetapi dihitung di view dengan `LAG` per segmen RUNNING. Shoot pertama tiap segmen bernilai `NULL`. Sejak P7 kolom `production_cycles.ct_sec` tidak diisi lagi.
+
+```sql
+SELECT occurred_at, ct_actual_sec FROM v_cycle_ct WHERE shift_session_id = :id ORDER BY occurred_at;
+
+-- Total jeda satu sesi, termasuk yang masih berjalan. Break tercatat, tetapi bukan downtime di OEE.
+SELECT type, SUM(COALESCE(duration_sec, EXTRACT(EPOCH FROM now() - started_at))) AS detik
+FROM downtime_logs WHERE shift_session_id = :id GROUP BY type;
+```
+
+### Input NG
+
+`POST /shift-sessions/:id/defects { defectId, qty, note? }` → `201 { data: { id, defectId, qty, note, ngTotal, defect } }`. Lewat REST (bukan antrean) karena aturan "total NG tidak melebihi actual" harus ditolak seketika: `422 NG_EXCEEDS_ACTUAL`, pesan berisi sisa maksimal, `details: { actual, ng, maxQty }`. Baris sesi dikunci, jadi dua laporan bersamaan tidak sama-sama lolos. Defect tidak ada atau nonaktif → `400 VALIDATION_ERROR` di field `defectId`; sesi sudah ditutup → `409 SESSION_CLOSED`.
+
+### Status koneksi
+
+`pingInterval` 5 detik dan `pingTimeout` 10 detik, jadi tablet yang mati terdeteksi dalam sekitar 15 detik. `join` memasukkan socket ke room `machine:<id>` dan menandai `machine_connections.is_connected = TRUE`; saat socket terakhir di room itu putus, mesin ditandai terputus. Memuat ulang halaman di tablet kedua tidak membuat mesin terputus. Durasi terputus tidak masuk `downtime_logs` (P9 memakainya sebagai penanda data tidak mutakhir di Andon).
+
+### Bukti di basis data (skenario uji modul)
+
+```sql
+SELECT COUNT(*) FROM production_cycles WHERE shift_session_id = :id;              -- = output di layar
+SELECT state, started_at, ended_at, message_id FROM machine_state_logs WHERE shift_session_id = :id ORDER BY started_at;
+SELECT type, started_at, ended_at, duration_sec FROM downtime_logs WHERE shift_session_id = :id;
+SELECT event, code, message, payload, created_at FROM ingest_errors ORDER BY id DESC LIMIT 20;
+SELECT * FROM machine_connections;
+```
+
+Semua skenario uji di modul P7 ada sebagai tes otomatis di `tests/p7.test.js` (kecuali "matikan server saat Playground mengirim", yang diuji dari Playground: lihat `docs/QA-P07.md`).
+
+Belum ada (P8 dan seterusnya): namespace `/andon`, laporan, dan layanan OEE.
 
 ## Variabel lingkungan
 

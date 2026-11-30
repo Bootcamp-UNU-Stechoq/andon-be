@@ -1,6 +1,6 @@
 {
   "info": {
-    "name": "Andon API · P5–P6",
+    "name": "Andon API · P5–P7",
     "description": "Kasus uji wajib P5 dan P6. Jalankan berurutan lewat Run collection setelah `npm run db:reset`. Ganti baseUrl di environment untuk staging.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
@@ -1974,7 +1974,7 @@
       ]
     },
     {
-      "name": "6. P6 · Work order & Playground",
+      "name": "6. P6–P7 · Work order & Playground",
       "description": "Kasus uji P6 lewat REST. Unggah berkas memakai docs/contoh/*.xlsx: di Postman, atur Settings → General → Working directory ke folder repo ini (atau pilih ulang berkasnya). Shoot lewat Socket.IO tidak ada di koleksi ini: pakai request Socket.IO Postman ke {{baseUrl tanpa /api/v1}}/production dengan Handshake auth { \"token\": \"<accessToken operator>\" }, lalu kirim event join { \"shiftSessionId\": <id> } dan shoot { \"messageId\": \"<uuid>\", \"shiftSessionId\": <id>, \"occurredAt\": \"<ISO>\" } dengan Acknowledgement aktif.",
       "item": [
         {
@@ -2581,6 +2581,109 @@
           }
         },
         {
+          "name": "Detail sesi berisi ng dan totals (P7)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "const s = pm.response.json().data;",
+                  "pm.test('ng dan totals', () => { pm.expect(s.ng).to.eql(0); pm.expect(s.totals).to.have.keys('STOP', 'BREAK', 'SETUP'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_operator}}"
+              }
+            ],
+            "url": "{{baseUrl}}/shift-sessions/{{session_id}}"
+          }
+        },
+        {
+          "name": "Lapor NG 5 saat actual 0 → 422 NG_EXCEEDS_ACTUAL (P7)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 422', () => pm.response.to.have.status(422));",
+                  "const e = pm.response.json().error;",
+                  "pm.test('kode NG_EXCEEDS_ACTUAL dengan sisa maksimal', () => { pm.expect(e.code).to.eql('NG_EXCEEDS_ACTUAL'); pm.expect(e.details.maxQty).to.eql(0); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_operator}}"
+              }
+            ],
+            "url": "{{baseUrl}}/shift-sessions/{{session_id}}/defects",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"defectId\": 1,\n  \"qty\": 5,\n  \"note\": \"uji Postman\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Lapor NG tanpa jenis → 400 per field (P7)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 400', () => pm.response.to.have.status(400));",
+                  "pm.test('field defectId', () => pm.expect(pm.response.json().error.details.map(d => d.path[0])).to.include('defectId'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_operator}}"
+              }
+            ],
+            "url": "{{baseUrl}}/shift-sessions/{{session_id}}/defects",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"qty\": 1\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
           "name": "Finish shift → WO Selesai",
           "event": [
             {
@@ -2628,6 +2731,44 @@
               }
             ],
             "url": "{{baseUrl}}/shift-sessions/{{session_id}}/finish"
+          }
+        },
+        {
+          "name": "Lapor NG setelah finish → 409 SESSION_CLOSED (P7)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 409', () => pm.response.to.have.status(409));",
+                  "pm.test('kode SESSION_CLOSED', () => pm.expect(pm.response.json().error.code).to.eql('SESSION_CLOSED'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token_operator}}"
+              }
+            ],
+            "url": "{{baseUrl}}/shift-sessions/{{session_id}}/defects",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"defectId\": 1,\n  \"qty\": 1\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
           }
         }
       ]

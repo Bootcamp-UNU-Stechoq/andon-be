@@ -1,6 +1,6 @@
 import { DataTypes } from 'sequelize';
 import sequelize from '../config/database.js';
-import { CAUSE_GROUPS, DEFECT_ACTIONS, WO_STATUSES, MACHINE_STATES } from '../constants.js';
+import { CAUSE_GROUPS, DEFECT_ACTIONS, WO_STATUSES, MACHINE_STATES, DOWNTIME_TYPES } from '../constants.js';
 
 // Semua model di satu berkas agar relasinya terlihat sekaligus.
 // underscored: kolom snake_case di basis data, atribut camelCase di kode dan JSON.
@@ -159,8 +159,65 @@ export const ProductionCycle = sequelize.define('ProductionCycle', {
   occurredAt: { type: DataTypes.DATE, allowNull: false },
   receivedAt: { type: DataTypes.DATE, allowNull: false, defaultValue: DataTypes.NOW },
   outputAfter: { type: DataTypes.INTEGER, allowNull: false },
+  // P6 menyimpan selisih dengan Shoot sebelumnya. Sejak P7 tidak diisi lagi:
+  // CT aktual dibaca dari view v_cycle_ct (Shoot terlambat tidak merusak CT lain)
   ctSec: decimal('ctSec', 10),
+  // Segmen RUNNING (machine_state_logs) tempat Shoot ini jatuh (P7)
+  stateLogId: { type: DataTypes.BIGINT },
 }, { ...common, tableName: 'production_cycles', timestamps: false });
+
+// P7: satu baris = satu keadaan mesin; endedAt kosong = keadaan yang sedang berjalan
+export const MachineStateLog = sequelize.define('MachineStateLog', {
+  id: { type: DataTypes.BIGINT, primaryKey: true, autoIncrement: true },
+  machineId: { type: DataTypes.INTEGER, allowNull: false },
+  shiftSessionId: { type: DataTypes.INTEGER, allowNull: false },
+  state: { type: DataTypes.STRING(10), allowNull: false, validate: { isIn: [MACHINE_STATES] } },
+  startedAt: { type: DataTypes.DATE, allowNull: false },
+  endedAt: { type: DataTypes.DATE },
+  messageId: { type: DataTypes.UUID, unique: true },
+}, { ...common, tableName: 'machine_state_logs', updatedAt: false });
+
+// P7: satu baris = satu jeda. Total satu sesi = jumlah durationSec + jeda berjalan
+export const DowntimeLog = sequelize.define('DowntimeLog', {
+  id: { type: DataTypes.BIGINT, primaryKey: true, autoIncrement: true },
+  machineId: { type: DataTypes.INTEGER, allowNull: false },
+  shiftSessionId: { type: DataTypes.INTEGER, allowNull: false },
+  type: { type: DataTypes.STRING(12), allowNull: false, validate: { isIn: [DOWNTIME_TYPES] } },
+  abnormalityId: { type: DataTypes.INTEGER },
+  productionSetupId: { type: DataTypes.INTEGER },
+  startedAt: { type: DataTypes.DATE, allowNull: false },
+  endedAt: { type: DataTypes.DATE },
+  durationSec: decimal('durationSec', 10),
+}, { ...common, tableName: 'downtime_logs', updatedAt: false });
+
+// P7: input NG dari Playground
+export const DefectLog = sequelize.define('DefectLog', {
+  id: { type: DataTypes.BIGINT, primaryKey: true, autoIncrement: true },
+  shiftSessionId: { type: DataTypes.INTEGER, allowNull: false },
+  machineId: { type: DataTypes.INTEGER, allowNull: false },
+  defectId: { type: DataTypes.INTEGER, allowNull: false },
+  qty: { type: DataTypes.INTEGER, allowNull: false, validate: { min: 1 } },
+  note: { type: DataTypes.STRING(500) },
+  reportedBy: { type: DataTypes.INTEGER },
+  occurredAt: { type: DataTypes.DATE, allowNull: false },
+}, { ...common, tableName: 'defect_logs', updatedAt: false });
+
+// P7: Playground mesin itu sedang tersambung (dipakai Andon P9)
+export const MachineConnection = sequelize.define('MachineConnection', {
+  machineId: { type: DataTypes.INTEGER, primaryKey: true },
+  isConnected: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
+  lastSeenAt: { type: DataTypes.DATE, allowNull: false },
+}, { ...common, tableName: 'machine_connections', timestamps: false });
+
+// P7: event socket yang ditolak, agar QA bisa menelusurinya
+export const IngestError = sequelize.define('IngestError', {
+  id: { type: DataTypes.BIGINT, primaryKey: true, autoIncrement: true },
+  event: { type: DataTypes.STRING(20), allowNull: false },
+  payload: { type: DataTypes.JSONB },
+  code: { type: DataTypes.STRING(40), allowNull: false },
+  message: { type: DataTypes.TEXT, allowNull: false },
+  userId: { type: DataTypes.INTEGER },
+}, { ...common, tableName: 'ingest_errors', updatedAt: false });
 
 export const RefreshToken = sequelize.define('RefreshToken', {
   id: { type: DataTypes.BIGINT, primaryKey: true, autoIncrement: true },
@@ -203,6 +260,12 @@ WorkOrderHistory.belongsTo(User, { foreignKey: 'userId', as: 'user' });
 ShiftSession.belongsTo(WorkOrder, { foreignKey: 'workOrderId', as: 'workOrder' });
 ShiftSession.belongsTo(Machine, { foreignKey: 'machineId', as: 'machine' });
 ShiftSession.hasMany(ProductionCycle, { foreignKey: 'shiftSessionId', as: 'cycles' });
+ShiftSession.hasMany(MachineStateLog, { foreignKey: 'shiftSessionId', as: 'stateLogs' });
+ShiftSession.hasMany(DowntimeLog, { foreignKey: 'shiftSessionId', as: 'downtimes' });
+ShiftSession.hasMany(DefectLog, { foreignKey: 'shiftSessionId', as: 'defectLogs' });
+DowntimeLog.belongsTo(Abnormality, { foreignKey: 'abnormalityId', as: 'abnormality' });
+DowntimeLog.belongsTo(ProductionSetup, { foreignKey: 'productionSetupId', as: 'productionSetup' });
+DefectLog.belongsTo(Defect, { foreignKey: 'defectId', as: 'defect' });
 
 RefreshToken.belongsTo(User, { foreignKey: 'userId' });
 

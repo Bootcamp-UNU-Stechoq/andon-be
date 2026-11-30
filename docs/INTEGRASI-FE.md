@@ -8,7 +8,7 @@ Starter FE (`dashboard-starter`) sudah ditulis untuk BE dengan kontrak `docs/KON
 2. Di repo FE, isi `.env`: `VITE_API_URL=http://localhost:3000`, lalu `pnpm dev` (bukan `pnpm dev:all`, karena itu juga menyalakan API tiruan di port 3000).
 3. Login dengan akun uji, kata sandi `password123`: `admin@contoh.id`, `supervisor@contoh.id`, `operator@contoh.id`, `display@contoh.id`.
 
-Sejak P6, BE ini juga melayani rencana bulanan, aksi work order, sesi shift, dan Socket.IO `/production` (`join`, `shoot`). Yang belum ada (P7–P10): event `state`, `POST /shift-sessions/:id/defects`, namespace `/andon`, dan laporan. Halaman Andon live dan Analitik masih butuh API tiruan.
+Sejak P6, BE ini juga melayani rencana bulanan, aksi work order, sesi shift, dan Socket.IO `/production` (`join`, `shoot`). Sejak P7: event `state` (abnormality, break, dandori), `POST /shift-sessions/:id/defects` (input NG), dan `ng` + `totals` di ack `join` dan detail sesi untuk memulihkan Playground. Yang belum ada (P8–P10): namespace `/andon` dan laporan. Halaman Andon live dan Analitik masih butuh API tiruan.
 
 Socket.IO tersambung langsung ke `VITE_API_URL` (tidak lewat proxy Vite), jadi origin FE harus ada di `CORS_ORIGIN` BE.
 
@@ -37,7 +37,10 @@ Untuk menjalankan refresh di staging, gunakan HTTPS dan sajikan FE dan API dari 
 
 | Work order (P6) | `planQty`, objek `machine`, `item` | Sama, ditambah `shift`, `shiftId`, `plannedCtSec`, `plannedDandoriMin`, `monthlyPlanId`, `statusReason`; detail berisi `history` | Materi FE P06 memakai `machineCode`, `partNumber`, `plannedQty`: petakan di `src/api/workOrders.js` |
 | Sesi shift (P6) | `{ id, workOrderId, machineId, startedAt, finishedAt }` | Ditambah `operatorId`, `state`, `stateSince`, `output`, `workOrder` | Tidak ada |
-| Ack `join` (P6) | `{ ok: true }` | `{ ok: true, output, state, since }` | Tidak ada; bisa dipakai memulihkan layar |
+| Ack `join` (P6–P7) | `{ ok: true }` | `{ ok: true, output, ng, state, since, totals }` | Tidak ada; dipakai memulihkan layar setelah muat ulang |
+| Event `state` (P7) | Tabel transisi bertanda asumsi | Sama persis dengan tabel di `KONTRAK-API.md` FE; ack `{ ok: true, state, since }`; `INVALID_TRANSITION` membawa `details: { state, event }` | Tidak ada |
+| Shoot terlambat (P7) | `LATE_EVENT` | Shoot yang waktunya jatuh di segmen RUNNING sebelumnya diterima; di luar segmen RUNNING → `MACHINE_NOT_RUNNING`. `LATE_EVENT` hanya untuk event `state` | Tidak ada |
+| Input NG (P7) | `201 { data: { id, shiftSessionId, defectId, qty, note, createdAt } }` | Ditambah `occurredAt`, `ngTotal`, `defect`; `422 NG_EXCEEDS_ACTUAL` membawa `details: { actual, ng, maxQty }` | Tidak ada |
 | `connect_error` socket (P6) | `UNAUTHENTICATED`, `FORBIDDEN` | Ditambah `TOKEN_EXPIRED`, `TOKEN_INVALID`, `USER_INACTIVE` | Perlakukan sama dengan `SESSION_ENDED` REST (patch 1, `src/realtime/socket.js`) |
 | Rencana bulanan (P6) | - | `POST /monthly-plans/preview` dan `/commit` (multipart `file` + `month`), `422 PLAN_HAS_ERRORS` | Jangan set `Content-Type` manual; biarkan Axios mengatur dari `FormData` |
 

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { TIME_PATTERN, durationMinutes } from '../services/shiftTime.js';
-import { CAUSE_GROUPS, DEFECT_ACTIONS } from '../constants.js';
+import { CAUSE_GROUPS, DEFECT_ACTIONS, STATE_EVENTS, STATE_RULES } from '../constants.js';
 
 // Aturan sama dengan form di FE (src/pages/masterdata/*.vue), karena BE
 // tetap harus memeriksa sendiri: siapa pun bisa memanggil API tanpa FE.
@@ -146,8 +146,33 @@ export const startSessionSchema = z.object({ workOrderId: id('workOrderId wajib 
 // Event Socket.IO /production
 export const joinSchema = z.object({ shiftSessionId: id('shiftSessionId wajib berupa angka') });
 
-export const shootSchema = z.object({
+const eventBase = {
   messageId: z.uuid('messageId harus UUID'),
   shiftSessionId: id('shiftSessionId wajib berupa angka'),
   occurredAt: z.iso.datetime({ offset: true, error: 'occurredAt harus waktu ISO 8601' }),
+};
+
+export const shootSchema = z.object(eventBase);
+
+// P7: abnormality, break, dandori. ABNORMALITY_START wajib abnormalityId,
+// SETUP_START wajib productionSetupId (tabel STATE_RULES di constants.js).
+export const stateSchema = z.object({
+  ...eventBase,
+  event: oneOf(STATE_EVENTS, 'event'),
+  abnormalityId: id('abnormalityId harus berupa angka').optional(),
+  productionSetupId: id('productionSetupId harus berupa angka').optional(),
+}).superRefine((msg, ctx) => {
+  const field = STATE_RULES[msg.event]?.requires;
+  if (field && msg[field] === undefined) {
+    ctx.addIssue({ code: 'custom', path: [field], message: `${field} wajib diisi untuk ${msg.event}` });
+  }
+});
+
+// P7: input NG dari Playground (REST, agar penolakan langsung terlihat operator)
+export const defectReportSchema = z.object({
+  defectId: id('Jenis defect wajib dipilih'),
+  qty: z.number({ error: 'Jumlah NG wajib diisi' }).int('Jumlah NG harus bilangan bulat').positive('Jumlah NG minimal 1'),
+  note: z.string({ error: 'Catatan harus berupa teks' }).trim().max(500, 'Catatan maksimal 500 karakter')
+    .nullish()
+    .transform((value) => value || null),
 });

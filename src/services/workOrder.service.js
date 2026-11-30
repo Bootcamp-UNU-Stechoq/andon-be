@@ -6,6 +6,7 @@ import * as userRepo from '../repositories/user.repository.js';
 import { WO_ACTIONS, WO_STATUS_LABELS } from '../constants.js';
 import { AppError, parsePagination, parseWith } from '../utils/helpers.js';
 import { workOrderCreateSchema, workOrderGenerateSchema, reasonSchema } from '../validators/index.js';
+import { closeSessionLogs } from './machineState.js';
 
 // RBAC menjawab "boleh membaca work order?". Fungsi di sini menjawab
 // pertanyaan berikutnya: "work order yang mana?" (filter baris).
@@ -236,10 +237,11 @@ export async function transition(actor, permissions, id, action, body) {
     // sehingga Shoot berikutnya dari Playground dijawab SESSION_CLOSED
     if (fromStatus === 'IN_PROGRESS') {
       const now = new Date();
-      await ShiftSession.update(
-        { finishedAt: now, state: 'IDLE', stateSince: now },
-        { where: { workOrderId: row.id, finishedAt: null }, transaction },
-      );
+      const open = await ShiftSession.findOne({ where: { workOrderId: row.id, finishedAt: null }, transaction, lock: transaction.LOCK.UPDATE });
+      if (open) {
+        await open.update({ finishedAt: now, state: 'IDLE', stateSince: now }, { transaction });
+        await closeSessionLogs(open.id, now, { transaction });
+      }
     }
     return reload(row.id, { transaction });
   });

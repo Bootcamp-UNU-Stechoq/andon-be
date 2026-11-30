@@ -17,3 +17,7 @@ export async function list(req, res) {
   const { rows, meta } = await shiftSessionService.list(req.user, req.query);
   sendSuccess(res, rows, { meta });
 }
+
+export async function reportDefect(req, res) {
+  sendSuccess(res, await shiftSessionService.reportDefect(req.user, req.params.id, req.body), { status: 201 });
+}

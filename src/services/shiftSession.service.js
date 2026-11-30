@@ -1,29 +1,33 @@
 import { UniqueConstraintError } from 'sequelize';
-import { sequelize, ShiftSession, WorkOrder, ProductionCycle } from '../models/index.js';
+import { sequelize, ShiftSession, WorkOrder, Defect, DefectLog } from '../models/index.js';
 import * as userRepo from '../repositories/user.repository.js';
 import * as workOrderService from './workOrder.service.js';
+import { openFirstLog, closeSessionLogs, sessionTotals } from './machineState.js';
 import { WO_STATUS_LABELS } from '../constants.js';
 import { AppError, parsePagination, parseWith } from '../utils/helpers.js';
-import { startSessionSchema } from '../validators/index.js';
+import { startSessionSchema, defectReportSchema } from '../validators/index.js';
 
-// Sesi shift (P6): start shift → Shoot berulang → finish shift.
-//   start/finish lewat REST (jarang, butuh jawaban lengkap)
-//   Shoot lewat Socket.IO /production (sering), diproses recordShoot di bawah
+// Sesi shift: start shift → Shoot dan perubahan keadaan → finish shift.
+//   start/finish dan input NG lewat REST (jarang, butuh jawaban lengkap)
+//   Shoot dan event `state` lewat Socket.IO /production
+//     (src/realtime/production.js → src/services/handlers/*.handler.js)
 //
 // Operator hanya boleh menjalankan mesin yang dipegangnya (user_machines).
 // Sesi mesin lain dijawab 404, sama seperti work order.
 
-// Toleransi selisih jam tablet dan server untuk occurredAt
-export const CLOCK_SKEW_MS = 60_000;
+export { CLOCK_SKEW_MS } from './machineState.js';
 
-const STATE_LABELS = { IDLE: 'Idle', RUNNING: 'Produksi', STOP: 'Abnormality', BREAK: 'Break', SETUP: 'Dandori' };
-
+/**
+ * Bentuk sesi untuk FE. `ng` dan `totals` (detik STOP/BREAK/SETUP yang sudah
+ * selesai) dipakai Playground untuk memulihkan panel ringkasan setelah muat ulang.
+ */
 async function present(session, { transaction } = {}) {
   const { id, workOrderId, machineId, operatorId, startedAt, finishedAt, state, stateSince, output } = session;
-  return {
-    id, workOrderId, machineId, operatorId, startedAt, finishedAt, state, stateSince, output,
-    workOrder: await workOrderService.reload(workOrderId, { transaction }),
-  };
+  const [workOrder, { ng, totals }] = await Promise.all([
+    workOrderService.reload(workOrderId, { transaction }),
+    sessionTotals(id, { transaction }),
+  ]);
+  return { id, workOrderId, machineId, operatorId, startedAt, finishedAt, state, stateSince, output, ng, totals, workOrder };
 }
 
 /** Sesi yang boleh disentuh pengguna ini; 404 bila tidak ada atau mesin lain. */
@@ -69,6 +73,7 @@ export async function start(actor, body) {
         state: 'RUNNING', // keadaan awal setelah start shift: Shoot langsung bisa dikirim
         stateSince: now,
       }, { transaction });
+      await openFirstLog(session, { transaction });
 
       await workOrder.update({ status: 'IN_PROGRESS' }, { transaction });
       await workOrderService.recordHistory(workOrder, { action: 'START', fromStatus: 'APPROVED', userId: actor.sub }, { transaction });
@@ -90,8 +95,10 @@ export async function finish(actor, id) {
     const session = await findOwn(actor.sub, id, { transaction, lock: transaction.LOCK.UPDATE });
     if (session.finishedAt) throw sessionClosed();
 
+    // Keadaan dan jeda yang masih berjalan (misalnya finish saat Break) ditutup di sini
     const now = new Date();
     await session.update({ finishedAt: now, state: 'IDLE', stateSince: now }, { transaction });
+    await closeSessionLogs(session.id, now, { transaction });
 
     const workOrder = await WorkOrder.findByPk(session.workOrderId, { transaction, lock: transaction.LOCK.UPDATE });
     if (workOrder.status === 'IN_PROGRESS') {
@@ -121,87 +128,60 @@ export async function list(actor, query = {}) {
   };
 }
 
+/**
+ * Input NG (P7): POST /shift-sessions/:id/defects { defectId, qty, note? }.
+ * Lewat REST, bukan antrean, karena aturan "NG tidak melebihi actual" harus
+ * bisa ditolak seketika di depan operator. Baris sesi dikunci, sehingga dua
+ * laporan NG bersamaan tidak sama-sama lolos pemeriksaan.
+ */
+export async function reportDefect(actor, id, body) {
+  const { defectId, qty, note } = parseWith(defectReportSchema, body);
+
+  return sequelize.transaction(async (transaction) => {
+    const session = await findOwn(actor.sub, id, { transaction, lock: transaction.LOCK.UPDATE });
+    if (session.finishedAt) throw sessionClosed();
+
+    const defect = await Defect.findOne({ where: { id: defectId, isActive: true }, attributes: ['id', 'code', 'name'], transaction });
+    if (!defect) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'Jenis defect tidak ditemukan atau nonaktif',
+        [{ path: ['defectId'], message: 'Jenis defect tidak ditemukan atau nonaktif' }]);
+    }
+
+    const actual = session.output;
+    const ng = (await DefectLog.sum('qty', { where: { shiftSessionId: session.id }, transaction })) || 0;
+    if (ng + qty > actual) {
+      const maxQty = Math.max(0, actual - ng);
+      throw new AppError(422, 'NG_EXCEEDS_ACTUAL',
+        `NG melebihi actual. NG maksimal ${maxQty} pcs (actual ${actual}, NG tercatat ${ng})`, { actual, ng, maxQty });
+    }
+
+    const row = await DefectLog.create({
+      shiftSessionId: session.id, machineId: session.machineId, defectId, qty, note, reportedBy: actor.sub, occurredAt: new Date(),
+    }, { transaction });
+    return {
+      id: row.id, shiftSessionId: row.shiftSessionId, defectId, qty, note, occurredAt: row.occurredAt, createdAt: row.createdAt,
+      ngTotal: ng + qty, defect: defect.get({ plain: true }),
+    };
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Dipakai Socket.IO /production
 // ---------------------------------------------------------------------------
 
-/** Error yang dijawab lewat ack { ok: false, error: { code, message } }. */
-export class AckError extends Error {
-  constructor(code, message) {
-    super(message);
-    this.code = code;
-  }
-}
-
-async function loadForEvent(machineIds, shiftSessionId, { transaction, lock } = {}) {
-  const session = await ShiftSession.findOne({ where: { id: shiftSessionId, machineId: machineIds }, transaction, lock });
-  if (!session) throw new AckError('NOT_FOUND', 'Sesi shift tidak ditemukan');
-  if (session.finishedAt) throw new AckError('SESSION_CLOSED', 'Sesi shift sudah diakhiri');
+/**
+ * Sesi untuk event socket: ada, milik mesin pengguna, dan belum ditutup.
+ * Sesi yang sudah ditutup tidak dapat dibuka kembali (aturan 2.10).
+ */
+export async function assertOpen(machineIds, shiftSessionId) {
+  const session = await ShiftSession.findOne({ where: { id: shiftSessionId, machineId: machineIds } });
+  if (!session) throw new AppError(404, 'NOT_FOUND', 'Sesi shift tidak ditemukan');
+  if (session.finishedAt) throw sessionClosed();
   return session;
 }
 
-/** join: sesi masih terbuka dan milik mesin pengguna → keadaan terkini untuk layar. */
-export async function joinInfo(machineIds, shiftSessionId) {
-  const session = await loadForEvent(machineIds, shiftSessionId);
-  return { session, output: session.output, state: session.state, since: session.stateSince };
-}
-
-/**
- * Simpan satu Shoot. Mengembalikan { output, duplicate? }.
- *
- *   - Idempoten terhadap messageId: kiriman ulang dijawab dengan output
- *     setelah kiriman pertama, tanpa menyimpan lagi (juga bila sesi sudah
- *     ditutup, agar antrean P7 bisa dikosongkan).
- *   - SELECT ... FOR UPDATE pada baris sesi membuat Shoot satu mesin diproses
- *     bergiliran, walau datang bersamaan dari beberapa koneksi.
- *   - output disimpan di shift_sessions dan selalu sama dengan jumlah baris
- *     production_cycles sesi itu.
- */
-export async function recordShoot(machineIds, { messageId, shiftSessionId, occurredAt }) {
-  const duplicateOf = async (transaction) => {
-    const existing = await ProductionCycle.findOne({ where: { messageId }, attributes: ['outputAfter'], transaction });
-    return existing && { output: existing.outputAfter, duplicate: true };
-  };
-
-  const earlier = await duplicateOf();
-  if (earlier) return earlier;
-
-  try {
-    return await sequelize.transaction(async (transaction) => {
-      const session = await loadForEvent(machineIds, shiftSessionId, { transaction, lock: transaction.LOCK.UPDATE });
-      // Kiriman ganda yang datang bersamaan: yang kedua menunggu kunci di atas
-      const raced = await duplicateOf(transaction);
-      if (raced) return raced;
-
-      if (session.state !== 'RUNNING') {
-        throw new AckError('MACHINE_NOT_RUNNING', `Shoot tidak bisa dicatat saat mesin ${STATE_LABELS[session.state]}`);
-      }
-      const time = new Date(occurredAt);
-      if (time.getTime() > Date.now() + CLOCK_SKEW_MS) throw new AckError('INVALID_TIME', 'Waktu kejadian berada di masa depan');
-      // startedAt memakai jam server, occurredAt jam tablet: beri toleransi
-      if (time.getTime() < session.startedAt.getTime() - CLOCK_SKEW_MS) {
-        throw new AckError('INVALID_TIME', 'Waktu kejadian sebelum shift dimulai');
-      }
-      // Keadaan yang diubah event Playground (P7) memakai jam tablet juga,
-      // jadi dibandingkan langsung
-      if (session.stateSince > session.startedAt && time < session.stateSince) {
-        throw new AckError('LATE_EVENT', `Kejadian terjadi sebelum mesin ${STATE_LABELS[session.state]} sejak ${session.stateSince.toISOString()}`);
-      }
-
-      const last = session.lastCycleAt;
-      const ctSec = last && time > last ? Math.round((time - last) / 10) / 100 : null;
-      const output = session.output + 1;
-      await ProductionCycle.create({ shiftSessionId, messageId, occurredAt: time, outputAfter: output, ctSec }, { transaction });
-      await session.update({ output, lastCycleAt: last && last > time ? last : time }, { transaction });
-      return { output };
-    });
-  } catch (err) {
-    // messageId sama dipakai untuk sesi lain (atau balapan yang lolos): tetap
-    // jawab sebagai kiriman ganda, bukan error server
-    if (err instanceof UniqueConstraintError) {
-      const existing = await duplicateOf();
-      if (existing) return existing;
-    }
-    throw err;
-  }
+/** join: keadaan terkini untuk layar Playground (juga setelah muat ulang). */
+export async function joinInfo(session) {
+  const { ng, totals } = await sessionTotals(session.id);
+  return { output: session.output, ng, state: session.state, since: session.stateSince, totals };
 }

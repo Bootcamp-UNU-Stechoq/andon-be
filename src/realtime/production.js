@@ -1,66 +1,70 @@
-import { ZodError } from 'zod';
 import * as userRepo from '../repositories/user.repository.js';
 import * as permissionRepo from '../repositories/permission.repository.js';
+import * as connectionRepo from '../repositories/connection.repository.js';
 import * as shiftSessionService from '../services/shiftSession.service.js';
-import { joinSchema, shootSchema } from '../validators/index.js';
+import * as schemas from '../services/handlers/schemas.js';
+import handleCycle, { findDuplicate as findCycle } from '../services/handlers/cycle.handler.js';
+import handleState, { findDuplicate as findState } from '../services/handlers/state.handler.js';
+import { AppError } from '../utils/helpers.js';
 import { requirePermission } from './socketAuth.js';
 
 /*
- * Namespace /production untuk Operator Playground (P6; P7 menambah `state`).
+ * Namespace /production untuk Operator Playground (P6 join/shoot, P7 state).
  *
- *   klien → server              ack sukses
- *   join  { shiftSessionId }    { ok: true, output, state, since }
- *   shoot { messageId,          { ok: true, output }  output = jumlah mutlak, bukan selisih
- *           shiftSessionId,     kiriman ulang messageId yang sama:
- *           occurredAt }        { ok: true, output, duplicate: true }
+ *   klien → server                  ack sukses
+ *   join  { shiftSessionId }        { ok: true, output, ng, state, since, totals }
+ *   shoot { messageId,              { ok: true, output }  output = jumlah mutlak, bukan selisih
+ *           shiftSessionId,
+ *           occurredAt }
+ *   state { messageId,              { ok: true, state, since }
+ *           shiftSessionId, event,  event: ABNORMALITY_START|_END, BREAK_START|_END, SETUP_START|_END
+ *           occurredAt,
+ *           abnormalityId?, productionSetupId? }
  *
- *   ack gagal: { ok: false, error: { code, message } }
- *     VALIDATION_ERROR, NOT_FOUND, SESSION_CLOSED, MACHINE_NOT_RUNNING,
- *     INVALID_TIME, LATE_EVENT, FORBIDDEN, INTERNAL_ERROR
+ *   kiriman ulang messageId yang sama dijawab seperti kiriman pertama + duplicate: true
  *
- * Ack baru dikirim setelah data tersimpan (COMMIT). Tanpa ack, klien tidak
- * tahu apakah Shoot sudah tercatat.
+ *   ack gagal: { ok: false, error: { code, message, details? } }
+ *     VALIDATION_ERROR, NOT_FOUND, SESSION_CLOSED, INVALID_TRANSITION,
+ *     MACHINE_NOT_RUNNING, INVALID_TIME, LATE_EVENT, FORBIDDEN, INTERNAL_ERROR
  *
- * Room `session:<id>` hilang saat koneksi putus, jadi Playground mengirim
- * join lagi setiap kali tersambung. Room dipakai untuk mengetahui mesin mana
- * yang Playground-nya sedang tersambung (layar Andon P9).
+ * Penolakan (kode < 500) dicatat di ingest_errors agar QA bisa menelusurinya.
+ *
+ * Ack baru dikirim setelah transaksi selesai (COMMIT). Bila server mati
+ * sebelum menyimpan, ack tidak pernah terkirim, dan Playground mengirim ulang
+ * dengan messageId yang sama setelah tersambung. Tanpa broker, dua aturan ini
+ * yang menjamin tidak ada event hilang atau ganda.
+ *
+ * Event satu mesin diproses berurutan lewat antrean (rantai promise), mesin
+ * berbeda tetap paralel. Kuncinya shiftSessionId dari payload, karena satu
+ * mesin hanya punya satu sesi terbuka: dengan begitu event masuk antrean
+ * SEKETIKA saat tiba (sebelum await apa pun), sehingga urutan proses sama
+ * dengan urutan datang. Kunci baris sesi di handler menjaga hal yang sama
+ * bila BE berjalan di lebih dari satu proses.
+ *
+ * Room hilang saat koneksi putus, jadi Playground mengirim join setiap kali
+ * tersambung. Saat socket terakhir di room `machine:<id>` putus, mesin
+ * ditandai terputus di machine_connections.
  */
 
+const handlers = {
+  shoot: { handle: handleCycle, findDuplicate: findCycle },
+  state: { handle: handleState, findDuplicate: findState },
+};
+
 const ok = (data = {}) => ({ ok: true, ...data });
-const fail = (code, message) => ({ ok: false, error: { code, message } });
+const fail = ({ code, message, details }) => ({ ok: false, error: details ? { code, message, details } : { code, message } });
 
-/** Mesin yang Playground-nya sedang tersambung: machineId → jumlah socket. */
-const connectedMachines = new Map();
+const queues = new Map(); // shiftSessionId → promise terakhir
 
-export function isMachineConnected(machineId) {
-  return (connectedMachines.get(machineId) ?? 0) > 0;
-}
-
-function markConnected(socket, machineId) {
-  if (socket.data.machineIds?.has(machineId)) return;
-  socket.data.machineIds ??= new Set();
-  socket.data.machineIds.add(machineId);
-  connectedMachines.set(machineId, (connectedMachines.get(machineId) ?? 0) + 1);
-}
-
-function markDisconnected(socket) {
-  for (const machineId of socket.data.machineIds ?? []) {
-    const left = (connectedMachines.get(machineId) ?? 1) - 1;
-    if (left > 0) connectedMachines.set(machineId, left);
-    else connectedMachines.delete(machineId);
-  }
-}
-
-/** Jalankan handler, lalu ubah hasil/error menjadi bentuk ack. */
-async function toAck(handler) {
-  try {
-    return ok(await handler());
-  } catch (err) {
-    if (err instanceof ZodError) return fail('VALIDATION_ERROR', err.issues[0]?.message ?? 'Data tidak valid');
-    if (err instanceof shiftSessionService.AckError) return fail(err.code, err.message);
-    console.error('[production]', err);
-    return fail('INTERNAL_ERROR', 'Terjadi kesalahan pada server');
-  }
+/** Jalankan task setelah semua task dengan kunci yang sama sebelumnya selesai. */
+export function enqueue(key, task) {
+  const prev = queues.get(key) ?? Promise.resolve();
+  const next = prev.catch(() => {}).then(task);
+  queues.set(key, next);
+  // Lepas dari Map bila tidak ada task baru, agar Map tidak tumbuh terus
+  const cleanup = () => { if (queues.get(key) === next) queues.delete(key); };
+  next.then(cleanup, cleanup);
+  return next;
 }
 
 export default function setupProduction(io) {
@@ -69,35 +73,73 @@ export default function setupProduction(io) {
 
   nsp.on('connection', (socket) => {
     const { sub: userId } = socket.data.user;
-    const reply = (ack) => (typeof ack === 'function' ? ack : () => {});
+    socket.data.joinedMachines = new Set();
+
+    /** Hasil handler → ack. Penolakan dicatat di ingest_errors. */
+    async function toAck(event, payload, run, { log = true } = {}) {
+      try {
+        return ok(await run());
+      } catch (err) {
+        if (err instanceof AppError && err.statusCode < 500) {
+          if (log) await connectionRepo.logIngestError(event, payload, err, userId);
+          return fail(err);
+        }
+        console.error(`[production] ${event}`, err);
+        return fail({ code: 'INTERNAL_ERROR', message: 'Terjadi kesalahan pada server' });
+      }
+    }
 
     // Mesin yang dipegang dibaca ulang di setiap join, sehingga perubahan
     // penugasan oleh admin berlaku saat Playground menyambung ulang
-    let machineIds = null;
+    const machineIds = async () => (socket.data.machineIds ??= await userRepo.findMachineIds(userId));
 
     socket.on('join', async (payload, ack) => {
-      reply(ack)(await toAck(async () => {
-        const { shiftSessionId } = joinSchema.parse(payload ?? {});
+      const result = await toAck('join', payload, async () => {
+        const { shiftSessionId } = schemas.parse('join', payload);
         const owned = await permissionRepo.findForUser(userId);
-        if (!owned?.has('production:operate')) throw new shiftSessionService.AckError('FORBIDDEN', 'Anda tidak berhak melakukan aksi ini');
-        machineIds = await userRepo.findMachineIds(userId);
+        if (!owned?.has('production:operate')) throw new AppError(403, 'FORBIDDEN', 'Anda tidak berhak melakukan aksi ini');
+        socket.data.machineIds = await userRepo.findMachineIds(userId);
 
-        const { session, output, state, since } = await shiftSessionService.joinInfo(machineIds, shiftSessionId);
-        await socket.join(`session:${session.id}`);
-        markConnected(socket, session.machineId);
-        return { output, state, since };
-      }));
+        const session = await shiftSessionService.assertOpen(socket.data.machineIds, shiftSessionId);
+        await socket.join([`session:${session.id}`, `machine:${session.machineId}`]);
+        socket.data.joinedMachines.add(session.machineId);
+        await connectionRepo.markConnected(session.machineId);
+        return shiftSessionService.joinInfo(session);
+      }, { log: false });
+      if (typeof ack === 'function') ack(result);
     });
 
-    socket.on('shoot', async (payload, ack) => {
-      reply(ack)(await toAck(async () => {
-        const shoot = shootSchema.parse(payload ?? {});
-        machineIds ??= await userRepo.findMachineIds(userId);
-        return shiftSessionService.recordShoot(machineIds, shoot);
-      }));
-    });
+    for (const [event, { handle, findDuplicate }] of Object.entries(handlers)) {
+      socket.on(event, async (payload, ack) => {
+        // Tanpa ack, Playground tidak tahu event tersimpan atau tidak
+        if (typeof ack !== 'function') return;
+        ack(await toAck(event, payload, () => {
+          const msg = schemas.parse(event, payload); // sinkron: 400 bila bentuk salah
+          return enqueue(msg.shiftSessionId, async () => {
+            // Kiriman ulang dijawab seperti kiriman pertama, juga setelah sesi
+            // ditutup, agar antrean Playground bisa dikosongkan
+            const duplicate = await findDuplicate(msg);
+            if (duplicate) return duplicate;
 
-    socket.on('disconnect', () => markDisconnected(socket));
+            const session = await shiftSessionService.assertOpen(await machineIds(), msg.shiftSessionId);
+            return handle(session.machineId, msg);
+          });
+        }));
+      });
+    }
+
+    socket.on('disconnect', async () => {
+      // Socket ini sudah keluar dari semua room. Mesin baru ditandai terputus
+      // bila tidak ada socket lain (misalnya tablet kedua) di room mesinnya.
+      for (const machineId of socket.data.joinedMachines) {
+        try {
+          const remaining = await nsp.in(`machine:${machineId}`).fetchSockets();
+          if (remaining.length === 0) await connectionRepo.markDisconnected(machineId);
+        } catch (err) {
+          console.error('[production] disconnect', err);
+        }
+      }
+    });
   });
 
   return nsp;
