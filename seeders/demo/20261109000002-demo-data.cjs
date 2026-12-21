@@ -1,23 +1,19 @@
 'use strict';
 
-// Data awal: peran dan izin, satu akun uji per peran, masterdata contoh, dan
+// Seeder DEMO: akun Supervisor dan Operator contoh, masterdata contoh, dan
 // work order contoh. Isinya sama dengan mock/db.json di starter FE, supaya FE
 // bisa berpindah dari API tiruan ke BE ini tanpa perubahan data.
 //
-// Dijalankan SEKALI di awal (npm run db:seed), bukan di setiap rilis.
+// Butuh seeder acuan (seeders/reference: peran, izin, Admin, Display) lebih
+// dulu. Hanya untuk laptop dan staging, TIDAK PERNAH di produksi (P11):
+//   npm run db:seed          acuan lalu demo
+//   npm run db:seed:demo     demo saja
+// Dijalankan SEKALI di awal, bukan di setiap rilis.
 const bcrypt = require('bcryptjs');
 
-// Tabel izin (modul P5 bagian 2 + kontrak FE bagian 2, termasuk peran Display).
-// Tambahan tim:
-//   workorder:read_all  melihat work order semua mesin; tanpa izin ini hanya
-//                       mesin yang dipegang (filter baris Operator)
-//   user:read           membaca daftar pengguna (berisi email semua orang)
-const ROLE_PERMISSIONS = {
-  Admin: ['masterdata:read', 'masterdata:write', 'user:read', 'workorder:read', 'workorder:read_all', 'workorder:write', 'workorder:approve', 'analytics:read', 'andon:read'],
-  Supervisor: ['masterdata:read', 'workorder:read', 'workorder:read_all', 'workorder:write', 'workorder:approve', 'analytics:read', 'andon:read'],
-  Operator: ['masterdata:read', 'workorder:read', 'production:operate'],
-  Display: ['andon:read'],
-};
+if (process.env.NODE_ENV === 'production') {
+  throw new Error('Seeder demo tidak boleh dijalankan di produksi (NODE_ENV=production)');
+}
 
 const now = new Date();
 const stamp = (rows) => rows.map((row) => ({ is_active: true, created_at: now, updated_at: now, ...row }));
@@ -32,17 +28,6 @@ async function resetSequence(queryInterface, table) {
 
 module.exports = {
   async up(queryInterface) {
-    await queryInterface.bulkInsert('roles', stamp([
-      { id: 1, name: 'Admin', description: 'Mengelola masterdata dan pengguna' },
-      { id: 2, name: 'Supervisor', description: 'Menyusun dan menyetujui work order, membaca laporan' },
-      { id: 3, name: 'Operator', description: 'Menjalankan mesin lewat Operator Playground' },
-      { id: 4, name: 'Display', description: 'Akun layar Andon di lantai produksi' },
-    ]));
-
-    const roleIds = { Admin: 1, Supervisor: 2, Operator: 3, Display: 4 };
-    await queryInterface.bulkInsert('role_permissions', Object.entries(ROLE_PERMISSIONS)
-      .flatMap(([role, permissions]) => permissions.map((permission) => ({ role_id: roleIds[role], permission }))));
-
     await queryInterface.bulkInsert('machines', stamp([
       { id: 1, code: 'MC-01', name: 'Press 01', line: 'Line A' },
       { id: 2, code: 'MC-02', name: 'Press 02', line: 'Line A' },
@@ -52,10 +37,9 @@ module.exports = {
     // bulkInsert tidak menjalankan hook model, jadi hash dibuat di sini
     const passwordHash = await bcrypt.hash('password123', 10);
     await queryInterface.bulkInsert('users', stamp([
-      { id: 1, nik: '10001', name: 'Admin Pabrik', email: 'admin@contoh.id', password_hash: passwordHash, role_id: 1 },
+      // Admin (1) dan Display (4) dari seeder acuan
       { id: 2, nik: '10002', name: 'Sari Supervisor', email: 'supervisor@contoh.id', password_hash: passwordHash, role_id: 2 },
       { id: 3, nik: '10003', name: 'Budi Operator', email: 'operator@contoh.id', password_hash: passwordHash, role_id: 3 },
-      { id: 4, nik: '10004', name: 'Layar Andon Line A', email: 'display@contoh.id', password_hash: passwordHash, role_id: 4 },
     ]));
     // Operator memegang MC-01 dan MC-02
     await queryInterface.bulkInsert('user_machines', [
@@ -117,15 +101,19 @@ module.exports = {
     // hanya dijalankan pada basis data baru, setelah semua migrasi
     ].map((row) => ({ ...row, shift_id: 1, created_at: now, updated_at: now })));
 
-    for (const table of ['roles', 'role_permissions', 'machines', 'users', 'shifts', 'items', 'abnormalities', 'production_setups', 'defects', 'work_orders']) {
+    for (const table of ['machines', 'users', 'shifts', 'items', 'abnormalities', 'production_setups', 'defects', 'work_orders']) {
       await resetSequence(queryInterface, table);
     }
   },
 
   async down(queryInterface) {
     // Urutan terbalik dari up karena foreign key
-    for (const table of ['refresh_tokens', 'ingest_errors', 'machine_connections', 'defect_logs', 'downtime_logs', 'production_cycles', 'machine_state_logs', 'shift_sessions', 'work_order_histories', 'work_orders', 'monthly_plans', 'machine_items', 'defects', 'production_setups', 'abnormalities', 'items', 'shifts', 'user_machines', 'users', 'machines', 'role_permissions', 'roles']) {
+    // Data produksi ikut dihapus (semuanya bergantung pada masterdata demo);
+    // akun Admin dan Display milik seeder acuan tetap ada
+    for (const table of ['oee_daily', 'oee_shift', 'oee_hourly', 'refresh_tokens', 'ingest_errors', 'machine_connections', 'defect_logs', 'downtime_logs', 'production_cycles', 'machine_state_logs', 'shift_sessions', 'work_order_histories', 'work_orders', 'monthly_plans', 'machine_items', 'defects', 'production_setups', 'abnormalities', 'items', 'shifts', 'user_machines']) {
       await queryInterface.bulkDelete(table, null, {});
     }
+    await queryInterface.bulkDelete('users', { email: ['supervisor@contoh.id', 'operator@contoh.id'] });
+    await queryInterface.bulkDelete('machines', null, {});
   },
 };

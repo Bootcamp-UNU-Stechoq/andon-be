@@ -1,6 +1,6 @@
-# Andon Backend · P5–P10
+# Andon Backend · P5–P11
 
-BE untuk dashboard Andon OEE, sesuai modul **P5 · Autentikasi, Hak Akses & Masterdata**, **P6 · Work Order & Playground**, **P7 · Mesin Keadaan & Layanan Ingest**, **P9 · Layanan OEE & Kanal Realtime**, **P10 · Laporan & drill-down**, dan kontrak API di repo FE (`dashboard-starter`).
+BE untuk dashboard Andon OEE, sesuai modul **P5 · Autentikasi, Hak Akses & Masterdata**, **P6 · Work Order & Playground**, **P7 · Mesin Keadaan & Layanan Ingest**, **P9 · Layanan OEE & Kanal Realtime**, **P10 · Laporan & drill-down**, **P11 · Pengerasan produksi**, dan kontrak API di repo FE (`dashboard-starter`).
 
 Isi:
 
@@ -12,30 +12,52 @@ Isi:
 - P7: mesin keadaan (abnormality, break, dandori) lewat event `state` yang idempoten dan berurutan, log keadaan dan downtime, CT aktual dari view `v_cycle_ct`, input NG lewat REST, status koneksi Playground, dan pencatatan event yang ditolak
 - P9: layanan OEE (`computeOee`, agregasi per jam dengan raw SQL, tabel `oee_hourly`/`oee_shift`/`oee_daily`, cron 5 menit, penguncian KPI saat finish shift) dan namespace Socket.IO `/andon` (keadaan penuh lalu perubahan bernilai mutlak, peringatan lini `alert:line`, status Playground) untuk layar Andon
 - P10: laporan Production Analytics (produktivitas, Pareto NG, downtime, OEE) dengan satu filter bersama, drill-down berhalaman yang totalnya sama dengan angka batang, breakdown OEE tersimpan vs dihitung ulang, indeks yang diukur dengan EXPLAIN ANALYZE, dan generator data 7 hari
+- P11: konfigurasi per lingkungan yang gagal cepat, migrasi produksi lewat koneksi direct, seeder acuan terpisah dari seeder demo, log JSON (pino) dengan redact dan `reqId`, `/health` dan `/ready`, berhenti rapi saat `SIGTERM`, dan skrip uji asap
 - OpenAPI di `/api/docs`, koleksi Postman, dan suite tes otomatis
 
 Stack: Node.js 20+, Express 5, Sequelize 6, PostgreSQL, Zod, bcryptjs, jsonwebtoken, Socket.IO 4, multer, ExcelJS. ES Module, seperti project P4.
 
-## Progres P02–P10
+## Progres P02–P11
 
 - [Kasus uji dan matriks QA](docs/QA-P02-P06.md) mencakup alur dashboard, autentikasi, masterdata, dan Playground.
 - [Kasus uji P7](docs/QA-P07.md): mesin keadaan, idempotensi, NG, status koneksi, dan SQL pembuktian untuk Playground.
 - [Kasus uji P9](docs/QA-P09.md): rumus OEE dan dataset contoh, pemotongan downtime per jam, penguncian KPI, layar Andon, latensi 20 Shoot, shift malam.
 - [Kasus uji P10](docs/QA-P10.md): filter laporan, Pareto, drill-down = angka batang, breakdown OEE, EXPLAIN ANALYZE sebelum/sesudah indeks.
+- [Kasus uji P11](docs/QA-P11.md): 11 langkah uji asap, urutan rilis produksi, dan apa yang dipantau selama demo.
 - [Latihan mandiri P04](latihan/p04/README.md) berisi CRUD produk dan autentikasi dengan database terpisah serta koleksi Postman.
 - Jalankan bersama branch `feat/p02-p06-integrated` di dashboard untuk latihan Vue P03 dan alur tim P05–P06.
 
-## Menjalankan di laptop
+## Arsitektur
+
+```
+ Peramban (dashboard Vue, Vercel)          Tablet Playground          Layar Andon
+        │ /api/* (rewrite Vercel)                │ Socket.IO               │ Socket.IO
+        ▼                                        ▼ /production             ▼ /andon
+ ┌───────────────────────── satu proses Node.js (server.js) ─────────────────────────┐
+ │ Express 5: /api/v1 (REST, JWT + RBAC), /api/docs, /health, /ready                 │
+ │ Socket.IO: /production (Shoot dan event state, ack + idempoten)                   │
+ │            /andon      (keadaan penuh lalu perubahan, dikirim setelah COMMIT)      │
+ │ node-cron: agregasi OEE per jam setiap 5 menit (OEE_CRON, satu instance saja)     │
+ └──────────────────────────────────────┬─────────────────────────────────────────────┘
+                                        │ Sequelize (pool maks. 5 di produksi)
+                                        ▼
+                         PostgreSQL (NeonDB pooled; migrasi lewat direct)
+```
+
+Lapisan kode: `routes → middleware (authenticate, authorize, validate/reportFilter) → controllers → services → repositories/models`. Event socket masuk lewat `src/realtime/*` ke `src/services/handlers/*`. Rumus OEE hanya di `src/services/oee.calc.js`.
+
+## Menjalankan secara lokal
 
 ```bash
 npm install
 cp .env.example .env          # isi DATABASE_URL dan JWT_ACCESS_SECRET
 npm run db:migrate
-npm run db:seed               # sekali saja di awal
+npm run db:seed               # sekali saja di awal: seeder acuan lalu seeder demo
+npm run data:laporan          # opsional: data produksi 7 hari untuk halaman Analitik
 npm run dev                   # REST dan Socket.IO di http://localhost:3000
 ```
 
-Akun uji (kata sandi `password123`):
+Akun uji (kata sandi `password123`). Admin dan Display dari seeder acuan (`seeders/reference`), Supervisor dan Operator dari seeder demo (`seeders/demo`):
 
 | Email | NIK | Peran | Catatan |
 | --- | --- | --- | --- |
@@ -56,7 +78,11 @@ Work order contoh P6 (tanggal 23 Nov 2026) untuk kelas: tiga `APPROVED` di mesin
 | `npm start` | Server tanpa restart otomatis (staging) |
 | `npm test` | Semua tes; memakai `DATABASE_URL_TEST` dan mengosongkannya |
 | `npm run db:migrate` | Jalankan migrasi yang belum jalan |
-| `npm run db:seed` | Isi data awal |
+| `npm run db:seed` | Isi data awal: seeder acuan lalu seeder demo |
+| `npm run db:seed:reference` | Seeder acuan saja (peran, izin, Admin, Display); satu-satunya seeder produksi |
+| `npm run db:seed:demo` | Seeder demo saja (masterdata, Supervisor, Operator, WO contoh); ditolak di produksi |
+| `npm run db:migrate:prod` | Migrasi produksi lewat `DATABASE_URL_DIRECT` (`MIGRATING=1 NODE_ENV=production`) |
+| `npm run smoke` | Uji asap ke `API_URL` (lihat bagian Uji) |
 | `npm run db:seed:p6` | Tambah work order contoh P6 saja; aman diulang (untuk basis data yang sudah di-seed di P5) |
 | `npm run contoh:rencana` | Buat ulang berkas rencana contoh di `docs/contoh/` |
 | `npm run data:laporan` | Data produksi tiruan 7 hari sampai kemarin (MC-01, MC-02, Pagi + Malam, sudah dikunci) untuk halaman Analitik; `-- 2026-12-01 14` untuk tanggal dan jumlah hari lain. Aman diulang (WO `DEMO-…` lama dihapus dulu) |
@@ -92,16 +118,38 @@ src/
   controllers/   baca request → panggil service → kirim respons
   routes/        URL + middleware: authenticate → authorize → controller
   middleware/    authenticate, authorize, validate, reportFilter (filter laporan P10), errorHandler
-migrations/ seeders/   .cjs, dibaca sequelize-cli
+  logger.js      pino: log JSON, redact token/cookie/kata sandi (P11)
+migrations/    .cjs, dibaca sequelize-cli
+seeders/       reference/ (acuan, juga produksi) dan demo/ (laptop dan staging saja)
 docs/          openapi.yaml, INTEGRASI-FE.md, contoh/ (berkas rencana bulanan untuk kelas)
-scripts/       buat-contoh-rencana.js, buat-data-laporan.js (+ lib/dataLaporan.js), explain-laporan.js
+scripts/       buat-contoh-rencana.js, buat-data-laporan.js (+ lib/dataLaporan.js), explain-laporan.js,
+               smoke.js (uji asap setelah rilis)
 postman/       koleksi + environment
 tests/         Vitest + supertest
 ```
 
-## Endpoint
+## Skema basis data
 
-Semua di `/api/v1`. Respons sukses `{ data }` atau `{ data, meta }`; error `{ error: { code, message, details } }`.
+| Kelompok | Tabel | Relasi utama |
+| --- | --- | --- |
+| Akses | `roles`, `role_permissions`, `users`, `user_machines`, `refresh_tokens` | pengguna → peran → izin `modul:aksi`; Operator → mesin yang dipegang; refresh token per keluarga rotasi |
+| Masterdata | `shifts`, `machines`, `items`, `machine_items`, `abnormalities`, `production_setups`, `defects` | mesin ↔ part yang boleh diproduksi |
+| Rencana | `monthly_plans`, `work_orders`, `work_order_histories` | WO → mesin, part, shift (rencana bulanan opsional); riwayat setiap perubahan status |
+| Produksi | `shift_sessions`, `production_cycles`, `machine_state_logs`, `downtime_logs`, `defect_logs`, `machine_connections`, `ingest_errors`, view `v_cycle_ct` | sesi = satu WO dijalankan sekali; Shoot, log keadaan, jeda, dan NG milik satu sesi |
+| OEE | `oee_hourly`, `oee_shift`, `oee_daily` | per jam per sesi (cron), final per sesi (dikunci saat finish), per mesin per tanggal |
+
+Sesi dan tabel fakta produksi menyimpan salinan konteks laporan (`production_date` WIB, `shift_id`, `item_id`, `machine_id`; P10). Semua waktu UTC (`timestamptz`); tanggal produksi selalu WIB.
+
+## Endpoint dan event
+
+Dokumentasi lengkap dan bisa dicoba: `/api/docs` (OpenAPI, `docs/openapi.yaml`). Kontrak event Socket.IO: [`docs/INTEGRASI-FE.md`](docs/INTEGRASI-FE.md) dan blok `x-socketio` di OpenAPI.
+
+| Namespace | Klien → server (ack) | Server → klien |
+| --- | --- | --- |
+| `/production` (izin `production:operate`) | `join`, `shoot`, `state` | - |
+| `/andon` (izin `andon:read`) | `andon:subscribe` (keadaan penuh) | `andon:change` (`cycle`, `state`, `hourly`, `connection`), `alert:line` |
+
+`GET /health` dan `GET /ready` ada di akar server, tanpa login (bagian P11). Endpoint REST lainnya semua di `/api/v1`. Respons sukses `{ data }` atau `{ data, meta }`; error `{ error: { code, message, details } }`.
 
 | Metode | Path | Izin |
 | --- | --- | --- |
@@ -374,23 +422,90 @@ Migrasi `20261221000001-p10-report-context.cjs` menyalin konteks laporan (`produ
 
 Migrasi terpisah `20261221000002-p10-report-indexes.cjs`: `idx_cycles_machine_date`, `idx_defects_machine_date`, `idx_downtime_machine_date`, `idx_downtime_session_time`. Drill-down Shoot satu mesin satu tanggal pada 750 ribu baris: Parallel Seq Scan 74,6 ms → Bitmap Index Scan 3,0 ms.
 
+## P11: pengerasan produksi
+
+Sesuai modul **P11 · Pengerasan produksi**. Kasus uji dan 11 langkah uji asap di [`docs/QA-P11.md`](docs/QA-P11.md).
+
+- **Konfigurasi gagal cepat** (`src/config/env.js`): variabel wajib kosong = aplikasi menolak menyala. Di produksi juga `CORS_ORIGIN` wajib dan `JWT_ACCESS_SECRET` minimal 32 karakter. Cookie refresh token `Secure` otomatis di produksi.
+- **Migrasi produksi** (`src/config/config.cjs`): aplikasi memakai `DATABASE_URL` (pooled NeonDB), migrasi memakai `DATABASE_URL_DIRECT` saat `MIGRATING=1`. Produksi selalu SSL, pool maksimal 5.
+- **Seeder acuan vs demo**: `seeders/reference` (peran, izin, Admin, Display; kata sandi produksi dari `SEED_ADMIN_PASSWORD`/`SEED_DISPLAY_PASSWORD`, aman diulang) dan `seeders/demo` (menolak berjalan bila `NODE_ENV=production`).
+- **Log** (`src/logger.js`, pino + pino-http): satu baris JSON per request dengan `reqId` (juga di header `X-Request-Id`), `redact` untuk `Authorization`, cookie, `set-cookie`, kata sandi, dan token. Tidak ada `console.*` lagi di `src/`: handler event dan cron memakai `logger.error({ err, event, machineId }, 'pesan')`; event socket yang ditolak `warn`, cron selesai dan shift dikunci `info`, isi event socket `debug`.
+- **Kesehatan** (`src/services/health.service.js`): `/health` selalu 200 bila proses hidup; `/ready` memeriksa `SELECT 1` dan putaran cron terakhir (lebih dari 10 menit = `stale`), 503 `degraded` bila ada yang gagal. Cron menjalankan satu putaran saat aplikasi menyala agar `/ready` langsung sehat setelah rilis. Instance dengan `OEE_CRON=off` melaporkan `aggregation: off` dan tetap sehat.
+- **Berhenti rapi** (`server.js`): `SIGTERM`/`SIGINT` → cron berhenti → `io.close()` (socket diputus, HTTP berhenti menerima koneksi baru) → `sequelize.close()` → keluar; dipaksa keluar setelah 10 detik.
+
+## Keputusan teknis
+
+Alasan di balik pilihan utama (bahan tanya jawab panel P12):
+
+| Keputusan | Alasan |
+| --- | --- |
+| Shoot dan event `state` lewat Socket.IO dengan ack, bukan REST | Satu Shoot per beberapa detik per mesin: satu koneksi yang tetap terbuka lebih ringan dari ratusan request HTTP, dan ack memberi Playground kepastian tersimpan atau tidak. Start/finish shift dan input NG tetap REST karena jarang dan butuh jawaban lengkap (misalnya `NG_EXCEEDS_ACTUAL` seketika). |
+| Event idempoten dengan `messageId` (UUID dari tablet) | Jaringan pabrik putus-sambung; Playground mengirim ulang event yang belum di-ack, juga saat BE dirilis ulang. Indeks unik `message_id` + jawaban "duplicate" membuat kiriman ulang tidak menambah data. |
+| Event satu sesi diproses berurutan (antrean per sesi + `SELECT … FOR UPDATE`) | Urutan transisi keadaan harus sama dengan urutan kejadian; kunci baris sesi menjaga ini juga bila BE berjalan di beberapa proses. |
+| CT aktual dan downtime dihitung dari log saat dibaca, bukan disimpan per Shoot | Shoot yang datang terlambat tidak merusak CT Shoot lain; satu sumber kebenaran (log keadaan dan jeda). |
+| OEE satu rumus (`oee.calc.js`), dihitung dari JUMLAH komponen, dikunci saat finish shift | Rata-rata persentase antarshift menyesatkan bila durasi berbeda. Angka yang dikunci (`oee_shift.locked_at`) tidak berubah lagi, sehingga laporan bisa dipercaya; breakdown P10 membandingkannya dengan hitung ulang dari data mentah. |
+| Cron 5 menit untuk tabel per jam, kiriman seketika untuk Shoot/keadaan | Output dan keadaan harus terasa langsung di layar Andon; KPI per jam cukup segar dalam 5 menit dan mahal bila dihitung di setiap Shoot. |
+| Konteks laporan disalin ke tabel fakta + indeks `(machine_id, production_date)` | Satu pembangun WHERE untuk semua laporan tanpa JOIN hanya untuk memfilter; indeks menurunkan drill-down 750 ribu Shoot dari 74,6 ms (Seq Scan) ke 3,0 ms (Index Scan), diukur dengan EXPLAIN ANALYZE. Kolom kesamaan (mesin) di depan, rentang (tanggal) di belakang. |
+| Laporan hanya membaca shift yang sudah dikunci | Total di semua halaman Analitik sama karena sumbernya sama; shift berjalan dipantau di Andon. |
+| Access token pendek (15 menit) + refresh token httpOnly berotasi di basis data | Token yang bocor cepat kedaluwarsa; refresh token bisa dicabut dan pemakaian ulang terdeteksi. Izin dibaca ulang setiap request sehingga penonaktifan langsung berlaku. |
+| Satu proses untuk REST, Socket.IO, dan cron | Cukup untuk skala satu pabrik dan membuat kiriman ke `/andon` setelah COMMIT sederhana. Bila kelak lebih dari satu instance: cron hanya di satu (`OEE_CRON=off` di yang lain) dan Socket.IO butuh adapter (Redis atau LISTEN/NOTIFY). |
+| Seeder acuan terpisah dari demo | Angka demo yang ikut ke produksi akan tercampur data sungguhan dan merusak laporan. |
+
+## Pembagian kerja
+
+Diisi tim sebelum P12.
+
+| Anggota | Peran | Bagian yang dikerjakan |
+| --- | --- | --- |
+| (nama) | BE | (misalnya autentikasi, ingest Socket.IO) |
+| (nama) | BE | (misalnya layanan OEE, laporan) |
+| (nama) | FE | (misalnya Playground, Andon) |
+| (nama) | QA | (misalnya kasus uji, uji asap) |
+
+## Uji
+
+```bash
+npm test                                                   # Vitest + supertest, memakai DATABASE_URL_TEST
+API_URL=http://localhost:3000 SMOKE_PASSWORD=password123 npm run smoke   # uji asap ke server yang berjalan
+```
+
+`npm run smoke` menjalankan langkah 1–6, 8, 9, dan breakdown langkah 10 dari daftar uji asap: `/ready`, login keempat peran (cookie refresh token, `Secure` bila HTTPS), Operator ditolak menulis masterdata, WO uji dibuat dan disetujui, start shift, 10 Shoot (diterima layar Andon < 2 detik), NG 2 pcs, finish shift, KPI terkunci di laporan, dan breakdown `consistent: true`. Data uji memakai mesin `MC-TEST` dan part `P-TEST` (dibuat otomatis oleh Admin bila belum ada). Kode keluar 1 bila ada langkah yang gagal. Matriks kasus uji per pertemuan ada di `docs/QA-*.md`.
+
 ## Variabel lingkungan
 
 Lihat `.env.example`. Yang perlu diperhatikan:
 
-- `ACCESS_TOKEN_TTL`: materi P5 memakai `15m`. Dashboard pada branch integrasi mendukung refresh. Bawaan `8h` juga kompatibel dengan starter FE lama. Untuk menguji `TOKEN_EXPIRED`, isi `10s`.
+- `ACCESS_TOKEN_TTL`: materi P5 dan P11 memakai `15m`; dashboard memperbarui token lewat refresh token. Starter FE lama tanpa refresh butuh nilai lebih panjang (misalnya `8h`). Untuk menguji `TOKEN_EXPIRED`, isi `10s`.
+- `DATABASE_URL_DIRECT`: connection string direct NeonDB, hanya untuk `npm run db:migrate:prod`.
+- `LOG_LEVEL`: `info` di produksi; `debug` mencatat isi event socket. Tes diam (`silent`) kecuali diisi.
+- `SEED_ADMIN_PASSWORD`, `SEED_DISPLAY_PASSWORD`: kata sandi awal seeder acuan di produksi, minimal 12 karakter.
 - `CORS_ORIGIN`: daftar origin FE dipisah koma, untuk REST dan Socket.IO. Jangan `*`.
 - `COOKIE_SECURE`: bila kosong, otomatis `true` saat `NODE_ENV=production` dan `false` selain itu.
 - `OEE_CRON`: `off` mematikan cron OEE per jam. Cron hanya boleh berjalan di satu instance.
 - `OEE_TARGET`: target OEE di kartu laporan, pecahan 0–1 (bawaan `0.85`).
 
-## Rilis ke staging
+## Rilis staging dan produksi
 
-1. Isi variabel lingkungan di host: `NODE_ENV=production`, `DATABASE_URL` (NeonDB: akhiri dengan `?sslmode=require`), `JWT_ACCESS_SECRET`, `ACCESS_TOKEN_TTL`, `REFRESH_TOKEN_TTL_DAYS`, `CORS_ORIGIN`.
-2. `npm run db:migrate` **sebelum** aplikasi baru menyala.
-3. Seeder hanya sekali di awal: `npm run db:seed`. Basis data yang sudah di-seed di P5 cukup menjalankan `npm run db:seed:p6` untuk work order contoh P6.
-4. Uji `GET /health` dan jalankan koleksi Postman dengan `baseUrl` staging.
-5. Socket.IO memakai port yang sama. Bila ada proxy di depan aplikasi, pastikan WebSocket diteruskan (header `Upgrade` dan `Connection` untuk path `/socket.io/`); tanpa itu Socket.IO tetap jalan lewat long-polling, tetapi lebih berat.
+| | Lokal | Staging | Produksi |
+| --- | --- | --- | --- |
+| Basis data | PostgreSQL lokal | Branch NeonDB staging | Branch NeonDB produksi |
+| Data | Seeder acuan + demo | Seeder acuan + demo | Seeder acuan saja |
+| Dirilis dari | Laptop | Merge ke `main` | Tag rilis |
+
+Variabel di host (bukan berkas): `NODE_ENV=production`, `DATABASE_URL` (pooled, `?sslmode=require`), `DATABASE_URL_DIRECT` (direct, untuk migrasi), `JWT_ACCESS_SECRET` (baru, berbeda dari staging), `ACCESS_TOKEN_TTL=15m`, `REFRESH_TOKEN_TTL_DAYS`, `CORS_ORIGIN`, `LOG_LEVEL=info`, dan sekali saat rilis pertama `SEED_ADMIN_PASSWORD`/`SEED_DISPLAY_PASSWORD`.
+
+Urutan rilis produksi:
+
+1. Buat branch NeonDB dari produksi sebagai cadangan sebelum migrasi.
+2. `npm run db:migrate:prod` (koneksi direct) **sebelum** aplikasi baru menyala.
+3. Rilis pertama saja: `NODE_ENV=production npm run db:seed:reference`. Seeder demo tidak pernah dijalankan di produksi (dan menolak bila dicoba). Ganti kata sandi awal setelah login pertama.
+4. Rilis aplikasi; tunggu `GET /health` 200, lalu `GET /ready` 200.
+5. Rilis FE (dashboard branch `feat/p11-deployment`, `vercel.json` meneruskan `/api/*` ke host BE ini; `VITE_SOCKET_URL` = host BE).
+6. `API_URL=https://<host-BE> SMOKE_PASSWORD=… npm run smoke`, lalu langkah manual di `docs/QA-P11.md`.
+
+Staging sama, tanpa langkah 1, dengan `npm run db:migrate` dan `npm run db:seed` sekali di awal. Basis data yang sudah di-seed di P5 cukup menjalankan `npm run db:seed:p6` untuk work order contoh P6.
+
+Socket.IO memakai port yang sama. Bila ada proxy di depan aplikasi, pastikan WebSocket diteruskan (header `Upgrade` dan `Connection` untuk path `/socket.io/`); tanpa itu Socket.IO tetap jalan lewat long-polling, tetapi lebih berat.
 
 Basis data yang sudah di-seed sebelum migrasi `…06`–`…09` mendapat nilai pengisi: NIK `TMP-<id>` untuk pengguna lama, dan nilai bawaan `causeGroup`/`action`/`standardMinutes` untuk baris yang bukan dari seeder. Admin perlu memeriksa dan menggantinya. Daftar `machine_items` diisi dari pasangan mesin–item di work order yang ada.
 
@@ -398,4 +513,4 @@ Migrasi P6 (`…16000001`–`…16000003`) mengisi `planned_ct_sec` WO lama dari
 
 ## Menyambungkan dengan FE
 
-Lihat `docs/INTEGRASI-FE.md`. Ringkasnya: isi `VITE_API_URL=http://localhost:3000` di FE, dan tambahkan `TOKEN_EXPIRED` dan `USER_INACTIVE` ke `SESSION_ENDED` di `src/api/client.js`.
+Lihat `docs/INTEGRASI-FE.md`. Dashboard branch `feat/p11-deployment` memanggil REST di path relatif `/api/v1`: saat `pnpm dev`/`pnpm preview`, Vite meneruskan `/api` dan `/socket.io` ke `API_PROXY_TARGET` (bawaan `http://localhost:3000`); di Vercel, `vercel.json` meneruskan `/api/*` ke host BE, sehingga cookie refresh token tetap first-party. Socket.IO memakai `VITE_SOCKET_URL` (kosong = origin halaman). Branch FE lama memakai `VITE_API_URL=http://localhost:3000`.

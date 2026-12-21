@@ -7,7 +7,10 @@ async function loadConfig(vars) {
   vi.resetModules();
   // DOTENV_CONFIG_PATH ke berkas yang tidak ada: .env di laptop tidak ikut terbaca
   Object.assign(process.env, {
-    DOTENV_CONFIG_PATH: '/tidak-ada/.env', DATABASE_URL: 'postgres://x', JWT_ACCESS_SECRET: 'x',
+    DOTENV_CONFIG_PATH: '/tidak-ada/.env',
+    DATABASE_URL: 'postgres://x',
+    JWT_ACCESS_SECRET: 'x'.repeat(32),
+    CORS_ORIGIN: 'https://andon.contoh.id',
   });
   for (const [key, value] of Object.entries(vars)) {
     if (value === undefined) delete process.env[key];
@@ -33,5 +36,24 @@ describe('cookieSecure', () => {
   it('COOKIE_SECURE menimpa bawaan', async () => {
     expect((await loadConfig({ NODE_ENV: 'production', COOKIE_SECURE: 'false' })).cookieSecure).toBe(false);
     expect((await loadConfig({ NODE_ENV: 'development', COOKIE_SECURE: 'true' })).cookieSecure).toBe(true);
+  });
+});
+
+// P11: konfigurasi gagal cepat di produksi
+describe('produksi gagal cepat', () => {
+  it('JWT_ACCESS_SECRET kurang dari 32 karakter ditolak di produksi, tidak di development', async () => {
+    await expect(loadConfig({ NODE_ENV: 'production', JWT_ACCESS_SECRET: 'pendek' })).rejects.toThrow(/minimal 32 karakter/);
+    expect((await loadConfig({ NODE_ENV: 'development', JWT_ACCESS_SECRET: 'pendek' })).jwtAccessSecret).toBe('pendek');
+  });
+
+  it('CORS_ORIGIN wajib di produksi', async () => {
+    await expect(loadConfig({ NODE_ENV: 'production', CORS_ORIGIN: undefined })).rejects.toThrow(/CORS_ORIGIN/);
+    expect((await loadConfig({ NODE_ENV: 'development', CORS_ORIGIN: undefined })).corsOrigins).toEqual(['http://localhost:5173']);
+  });
+
+  it('LOG_LEVEL bawaan info; tes diam', async () => {
+    expect((await loadConfig({ NODE_ENV: 'production', LOG_LEVEL: undefined })).logLevel).toBe('info');
+    expect((await loadConfig({ NODE_ENV: 'development', LOG_LEVEL: 'debug' })).logLevel).toBe('debug');
+    expect((await loadConfig({ NODE_ENV: 'test', LOG_LEVEL: undefined, DATABASE_URL_TEST: 'postgres://t' })).logLevel).toBe('silent');
   });
 });

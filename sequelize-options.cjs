@@ -11,5 +11,7 @@ const path = require('path');
 module.exports = {
   config: path.resolve('src', 'config', 'config.cjs'),
   'migrations-path': path.resolve('migrations'),
-  'seeders-path': path.resolve('seeders'),
+  // Bawaan seeder demo. Seeder acuan (produksi) dijalankan dengan
+  // --seeders-path seeders/reference (npm run db:seed:reference), P11
+  'seeders-path': path.resolve('seeders', 'demo'),
 };

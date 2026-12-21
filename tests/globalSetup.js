@@ -10,5 +10,7 @@ export default function setup() {
   );
   run('db:migrate:undo:all');
   run('db:migrate');
-  run('db:seed:all');
+  // Seeder acuan (peran, izin, Admin, Display) lalu demo, sama dengan npm run db:seed
+  run('db:seed:all --seeders-path seeders/reference');
+  run('db:seed:all --seeders-path seeders/demo');
 }

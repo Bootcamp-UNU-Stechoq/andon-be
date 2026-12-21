@@ -42,3 +42,8 @@ export function andon(machineCode, change) {
 export function alertLine(payload) {
   andonNsp()?.emit('alert:line', { ...payload, serverTime: new Date().toISOString() });
 }
+
+/** Jumlah socket Playground yang tersambung (informasi /ready, P11); null bila Socket.IO belum dipasang. */
+export async function playgroundCount() {
+  return io ? (await io.of('/production').fetchSockets()).length : null;
+}

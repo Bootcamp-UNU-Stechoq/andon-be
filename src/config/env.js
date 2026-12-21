@@ -10,9 +10,15 @@ const required = {
   [isTest ? 'DATABASE_URL_TEST' : 'DATABASE_URL']: databaseUrl,
   JWT_ACCESS_SECRET: process.env.JWT_ACCESS_SECRET,
 };
+// Produksi (P11): CORS_ORIGIN wajib (bawaan localhost tidak berlaku di host)
+if (env === 'production') required.CORS_ORIGIN = process.env.CORS_ORIGIN;
 const missing = Object.entries(required).filter(([, value]) => !value).map(([key]) => key);
 if (missing.length > 0) {
   throw new Error(`Variabel lingkungan belum diisi: ${missing.join(', ')}`);
+}
+// Rahasia pendek mudah ditebak; di produksi minimal 32 karakter acak
+if (env === 'production' && process.env.JWT_ACCESS_SECRET.length < 32) {
+  throw new Error('JWT_ACCESS_SECRET produksi minimal 32 karakter acak');
 }
 
 const config = {
@@ -35,6 +41,8 @@ const config = {
   oeeCron: process.env.OEE_CRON !== 'off',
   // Target OEE di kartu laporan (P10), pecahan 0–1. Bawaan 0,85 (kelas dunia)
   oeeTarget: Number(process.env.OEE_TARGET) || 0.85,
+  // Level log pino (P11). Tes diam kecuali LOG_LEVEL diisi
+  logLevel: process.env.LOG_LEVEL || (isTest ? 'silent' : 'info'),
 };
 
 export default config;

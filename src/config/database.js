@@ -1,15 +1,20 @@
 import { Sequelize } from 'sequelize';
 import config from './env.js';
 
-const ssl = /sslmode=require/.test(config.databaseUrl)
+// Produksi selalu SSL (NeonDB mewajibkannya); di tempat lain bila URL memintanya
+const ssl = config.env === 'production' || /sslmode=require/.test(config.databaseUrl)
   ? { dialectOptions: { ssl: { require: true, rejectUnauthorized: false } } }
   : {};
 
-// Semua waktu disimpan dan dikirim dalam UTC (kontrak FE bagian 1)
+// Semua waktu disimpan dan dikirim dalam UTC (kontrak FE bagian 1).
+// Produksi: paling banyak 5 koneksi per proses. URL pooled NeonDB sudah
+// melewati PgBouncer, jadi pool kecil di sini cukup dan tidak menghabiskan
+// batas koneksi basis data saat ada beberapa instance.
 const sequelize = new Sequelize(config.databaseUrl, {
   dialect: 'postgres',
   timezone: '+00:00',
   logging: false,
+  ...(config.env === 'production' && { pool: { max: 5, idle: 10000 } }),
   ...ssl,
 });
 

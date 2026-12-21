@@ -2,6 +2,7 @@ import * as andonService from '../services/andon.service.js';
 import { AppError } from '../utils/helpers.js';
 import { andonRoom } from './hub.js';
 import { requirePermission } from './socketAuth.js';
+import logger from '../logger.js';
 
 /*
  * Namespace /andon untuk layar Andon (P9): keadaan penuh lalu perubahan.
@@ -52,7 +53,7 @@ export default function setupAndon(io) {
         ack(await andonService.snapshot(machine));
       } catch (err) {
         if (err instanceof AppError && err.statusCode < 500) return ack(fail(err));
-        console.error('[andon] subscribe', err);
+        logger.error({ err, event: 'andon:subscribe', machineCode }, 'subscribe layar Andon gagal');
         ack(fail({ code: 'INTERNAL_ERROR', message: 'Terjadi kesalahan pada server' }));
       }
     });

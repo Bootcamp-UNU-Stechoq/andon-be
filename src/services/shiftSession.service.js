@@ -7,6 +7,7 @@ import * as oeeService from './oee.service.js';
 import { publishState as publishAndonState, publishHourly } from './andon.service.js';
 import { WO_STATUS_LABELS } from '../constants.js';
 import { AppError, parsePagination, parseWith } from '../utils/helpers.js';
+import logger from '../logger.js';
 import { startSessionSchema, defectReportSchema } from '../validators/index.js';
 
 // Sesi shift: start shift → Shoot dan perubahan keadaan → finish shift.
@@ -123,6 +124,7 @@ export async function finish(actor, id) {
     }
     return present(session, { transaction });
   });
+  logger.info({ event: 'shift:finish', shiftSessionId: finished.id, machineId: finished.machineId, output: finished.output }, 'shift selesai, KPI dikunci');
   publishState(finished);
   return finished;
 }

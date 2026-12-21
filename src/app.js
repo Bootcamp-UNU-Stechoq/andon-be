@@ -5,7 +5,11 @@ import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import swaggerUi from 'swagger-ui-express';
 import YAML from 'yaml';
+import { randomUUID } from 'node:crypto';
+import pinoHttp from 'pino-http';
 import config from './config/env.js';
+import logger from './logger.js';
+import healthRoutes from './routes/health.routes.js';
 import authRoutes from './routes/auth.routes.js';
 import masterdataRoutes from './routes/masterdata.routes.js';
 import workOrderRoutes from './routes/workOrder.routes.js';
@@ -18,6 +22,21 @@ import { notFound, errorHandler } from './middleware/errorHandler.js';
 // (supertest) tanpa membuka port.
 const app = express();
 
+// Satu baris log per request (P11). Setiap request mendapat reqId; req.log
+// membawanya ke log lain di request yang sama. Header Authorization dan
+// cookie disamarkan (redact di logger.js). /health dan /ready tidak dicatat
+// agar log tidak penuh oleh monitor yang memanggilnya setiap menit.
+app.use(pinoHttp({
+  logger,
+  genReqId: (req, res) => {
+    const id = randomUUID();
+    res.setHeader('X-Request-Id', id);
+    return id;
+  },
+  autoLogging: { ignore: (req) => req.url === '/health' || req.url === '/ready' },
+  customLogLevel: (req, res, err) => (err || res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info'),
+}));
+
 app.use(cors({
   // Daftar origin FE dari CORS_ORIGIN. Peramban menolak '*' bila credentials aktif.
   origin: config.corsOrigins,
@@ -28,7 +47,7 @@ app.use(cors({
 app.use(express.json());
 app.use(cookieParser());
 
-app.get('/health', (req, res) => res.json({ data: { status: 'ok', time: new Date().toISOString() } }));
+app.use(healthRoutes);
 
 const spec = YAML.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'docs', 'openapi.yaml'), 'utf8'));
 app.use('/api/docs', swaggerUi.serve, swaggerUi.setup(spec));

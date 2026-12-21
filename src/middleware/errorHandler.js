@@ -1,5 +1,6 @@
 import { UniqueConstraintError, ValidationError, ForeignKeyConstraintError, DatabaseError } from 'sequelize';
 import { AppError } from '../utils/helpers.js';
+import logger from '../logger.js';
 
 const send = (res, status, code, message, details = null) =>
   res.status(status).json({ error: { code, message, details } });
@@ -35,7 +36,9 @@ export const errorHandler = (err, req, res, next) => {
     return send(res, 400, 'INVALID_JSON', 'Body JSON tidak valid');
   }
 
-  console.error(err); // error tak terduga: catat lengkap di server
+  // Error tak terduga: catat lengkap di server. req.log dari pino-http membawa
+  // reqId, sehingga semua log request ini bisa dikumpulkan
+  (req.log ?? logger).error({ err }, 'error tak terduga');
   return send(res, 500, 'INTERNAL_ERROR', 'Terjadi kesalahan pada server',
     process.env.NODE_ENV === 'development' ? err.message : null);
 };

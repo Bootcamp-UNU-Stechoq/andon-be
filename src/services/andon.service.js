@@ -7,6 +7,7 @@ import * as oeeService from './oee.service.js';
 import * as hub from '../realtime/hub.js';
 import { AppError } from '../utils/helpers.js';
 import { HOUR_MS, shiftWindow, planSegments, actualSegments } from './planning.js';
+import logger from '../logger.js';
 
 // Layar Andon (P9): keadaan penuh satu mesin, lalu perubahan.
 //
@@ -184,7 +185,9 @@ export async function snapshot(machine) {
 // ---------------------------------------------------------------------------
 
 // Error kiriman ke layar dicatat saja; tidak boleh menggagalkan Shoot atau REST
-const quietly = (name, fn) => (...args) => fn(...args).catch((err) => console.error(`[andon] ${name}`, err));
+const quietly = (name, fn) => (...args) => fn(...args).catch((err) => {
+  logger.error({ err, event: `andon:${name}`, machineId: args[0]?.machineId ?? args[0] }, 'kiriman ke layar Andon gagal');
+});
 
 /** Shoot baru (bukan kiriman ulang): output mutlak dan CT aktual terakhir. */
 export const publishCycle = quietly('cycle', async ({ machineId, shiftSessionId, output, occurredAt }) => {

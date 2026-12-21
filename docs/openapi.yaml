@@ -5,7 +5,7 @@ info:
   description: |
     BE Andon OEE: autentikasi, hak akses, dan masterdata (P5); rencana bulanan,
     work order harian, dan sesi shift Playground (P6); laporan Production Analytics
-    dan drill-down (P10, tag **Laporan**).
+    dan drill-down (P10, tag **Laporan**); `/health` dan `/ready` di akar server (P11).
 
     Shoot TIDAK lewat REST, tetapi lewat Socket.IO namespace `/production`
     (lihat `x-socketio` di akhir berkas ini dan README).
@@ -252,6 +252,20 @@ components:
         createdAt: { type: string, format: date-time }
         ngTotal: { type: integer, description: Total NG sesi setelah laporan ini }
         defect: { type: object, properties: { id: { type: integer }, code: { type: string }, name: { type: string } } }
+    Readiness:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            status: { type: string, enum: [ok, degraded] }
+            checks:
+              type: object
+              properties:
+                database: { type: string, enum: [ok, fail] }
+                aggregation: { type: string, enum: [ok, stale, 'off'] }
+            lastAggregationAt: { type: string, format: date-time, nullable: true }
+            playgrounds: { type: integer, nullable: true }
     ReportMeta:
       type: object
       properties:
@@ -280,6 +294,28 @@ x-masterdata-note: &listParams
   - { $ref: '#/components/parameters/limit' }
 
 paths:
+  /health:
+    servers: [{ url: / }]
+    get:
+      tags: [Kesehatan]
+      summary: Proses hidup? Selalu 200 bila proses berjalan (P11, tanpa login)
+      security: []
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { data: { type: object, properties: { status: { type: string, example: ok }, time: { type: string, format: date-time } } } } } } } }
+  /ready:
+    servers: [{ url: / }]
+    get:
+      tags: [Kesehatan]
+      summary: Ketergantungan siap? Basis data dan cron OEE terakhir (P11, tanpa login)
+      description: |
+        checks.database `ok` | `fail` (SELECT 1, batas 3 detik).
+        checks.aggregation `ok` | `stale` (putaran cron terakhir lebih dari 10 menit lalu
+        atau belum pernah) | `off` (OEE_CRON=off di instance ini; tidak dianggap gagal).
+        playgrounds = jumlah socket /production tersambung, hanya informasi.
+      security: []
+      responses:
+        '200': { description: 'status ok', content: { application/json: { schema: { $ref: '#/components/schemas/Readiness' } } } }
+        '503': { description: 'status degraded: ada check yang gagal', content: { application/json: { schema: { $ref: '#/components/schemas/Readiness' } } } }
   /auth/login:
     post:
       tags: [Auth]

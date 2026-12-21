@@ -8,6 +8,7 @@ import handleState, { findDuplicate as findState } from '../services/handlers/st
 import { publishConnection } from '../services/andon.service.js';
 import { AppError } from '../utils/helpers.js';
 import { requirePermission } from './socketAuth.js';
+import logger from '../logger.js';
 
 /*
  * Namespace /production untuk Operator Playground (P6 join/shoot, P7 state).
@@ -85,10 +86,12 @@ export default function setupProduction(io) {
         return ok(await run());
       } catch (err) {
         if (err instanceof AppError && err.statusCode < 500) {
+          // Ditolak (bentuk salah, transisi tidak sah, sesi ditutup): sistem tetap jalan
+          logger.warn({ event, code: err.code, userId, shiftSessionId: payload?.shiftSessionId }, 'event /production ditolak');
           if (log) await connectionRepo.logIngestError(event, payload, err, userId);
           return fail(err);
         }
-        console.error(`[production] ${event}`, err);
+        logger.error({ err, event, userId, shiftSessionId: payload?.shiftSessionId }, 'event /production gagal');
         return fail({ code: 'INTERNAL_ERROR', message: 'Terjadi kesalahan pada server' });
       }
     }
@@ -118,6 +121,7 @@ export default function setupProduction(io) {
       socket.on(event, async (payload, ack) => {
         // Tanpa ack, Playground tidak tahu event tersimpan atau tidak
         if (typeof ack !== 'function') return;
+        logger.debug({ event, payload, userId }, 'event /production');
         ack(await toAck(event, payload, () => {
           const msg = schemas.parse(event, payload); // sinkron: 400 bila bentuk salah
           return enqueue(msg.shiftSessionId, async () => {
@@ -144,7 +148,7 @@ export default function setupProduction(io) {
             publishConnection({ machineId, isConnected: false });
           }
         } catch (err) {
-          console.error('[production] disconnect', err);
+          logger.error({ err, event: 'disconnect', machineId }, 'gagal menandai mesin terputus');
         }
       }
     });

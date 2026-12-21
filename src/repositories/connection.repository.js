@@ -1,4 +1,5 @@
 import { sequelize, IngestError, MachineConnection } from '../models/index.js';
+import logger from '../logger.js';
 
 // Status koneksi Playground per mesin (P7). Durasi terputus TIDAK masuk
 // downtime_logs: terputus adalah masalah koneksi tablet, bukan mesin berhenti.
@@ -33,6 +34,6 @@ export async function logIngestError(event, payload, err, userId) {
     const stored = payload === undefined ? null : (typeof payload === 'object' ? payload : { value: payload });
     await IngestError.create({ event, payload: stored, code: err.code, message: err.message, userId });
   } catch (logErr) {
-    console.error('[ingest_errors] gagal mencatat', logErr);
+    logger.error({ err: logErr, event, code: err.code }, 'gagal mencatat ingest_errors');
   }
 }

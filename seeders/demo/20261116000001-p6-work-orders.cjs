@@ -9,6 +9,10 @@
 //   npm run db:seed:p6
 //
 // PROD-20261123-0001 sengaja ber-CT 3 detik agar auto-shoot terasa saat demo.
+if (process.env.NODE_ENV === 'production') {
+  throw new Error('Seeder demo tidak boleh dijalankan di produksi (NODE_ENV=production)');
+}
+
 const WORK_ORDERS = [
   // number, tanggal, mesin, item, shift, rencana, CT, status
   ['PROD-20261123-0001', '2026-11-23', 'MC-01', 'P-001', 'Pagi', 800, 3, 'APPROVED'],
