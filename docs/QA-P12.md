@@ -24,8 +24,10 @@ Kasus uji keamanan, audit, papan mesin, dan operasional. Tes otomatis ada di `te
 | 16 | Akhiri paksa dengan waktu dimundurkan | WO `FINISHED`, `oee_shift` terkunci, `oee_hourly` setelah waktu selesai terhapus, riwayat `FORCE_FINISH` beralasan | ya |
 | 17 | Pembersihan harian | Token kedaluwarsa > 30 hari hilang (juga yang berantai), yang lebih baru tetap | ya |
 | 18 | Produksi tanpa `TRUST_PROXY`, `DB_SSL_VERIFY`, `API_DOCS` | 1 proxy, sertifikat diperiksa, Swagger mati | ya |
-| 19 | `docker build .`, jalankan, `docker stop` | Menyala sebagai pengguna `node`; log "menerima sinyal berhenti" lalu "layanan ditutup" | manual |
-| 20 | `docker run andon-migrate` tanpa `DATABASE_URL_DIRECT` | Berhenti dengan pesan jelas | manual |
+| 19 | OEE berjalan di jam pertama shift, istirahat belum diambil | Ada angkanya, bukan `-` | ya |
+| 20 | BE dimatikan mendadak saat Playground tersambung, lalu dinyalakan | Status Playground mulai dari terputus, tersambung lagi saat Playground kembali | ya |
+| 21 | `docker build .`, jalankan, `docker stop` | Menyala sebagai pengguna `node`; log "menerima sinyal berhenti" lalu "layanan ditutup" | manual |
+| 22 | `docker run andon-migrate` tanpa `DATABASE_URL_DIRECT` | Berhenti dengan pesan jelas | manual |
 
 ## Sebelum rilis pertama versi ini
 
