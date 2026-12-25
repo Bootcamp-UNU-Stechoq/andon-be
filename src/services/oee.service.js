@@ -101,6 +101,10 @@ async function scheduleOf(session, transaction) {
 /**
  * KPI sesi yang sedang berjalan (papan P12), dihitung saat ini tanpa disimpan.
  * Durasi shift = waktu yang sudah lewat. Jeda yang masih berjalan dihitung sampai `now`.
+ *
+ * Break terjadwal baru dikurangkan sebesar yang SUDAH diambil. Bila seluruh jatah
+ * (misalnya 60 menit) dikurangkan sejak awal, satu jam pertama shift tidak punya
+ * waktu tersedia dan OEE-nya kosong. Kelebihan di atas jatah tetap downtime.
  */
 export async function liveKpi(session, { now = new Date(), transaction } = {}) {
   const totals = await oeeRepo.sessionTotals(session.id, { now, transaction });
@@ -109,7 +113,7 @@ export async function liveKpi(session, { now = new Date(), transaction } = {}) {
     ...totals,
     shiftSec: totals.elapsedSec,
     // WO tanpa shift: tidak ada jadwal break, break yang terjadi dianggap terjadwal
-    scheduledBreakSec: schedule?.scheduledBreakSec ?? totals.actualBreakSec,
+    scheduledBreakSec: Math.min(schedule?.scheduledBreakSec ?? Infinity, totals.actualBreakSec),
   }));
 }
 

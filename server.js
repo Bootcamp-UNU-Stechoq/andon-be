@@ -3,6 +3,7 @@ import app from './src/app.js';
 import config from './src/config/env.js';
 import logger from './src/logger.js';
 import sequelize, { connectDatabase } from './src/config/database.js';
+import { resetAll as resetConnections } from './src/repositories/connection.repository.js';
 import { attachRealtime } from './src/realtime/index.js';
 import { startAggregator } from './src/workers/aggregator.js';
 import { startHousekeeping } from './src/workers/housekeeping.js';
@@ -13,6 +14,10 @@ try {
   logger.fatal({ err }, 'gagal tersambung ke basis data');
   process.exit(1);
 }
+
+// Hanya instance utama: instance tambahan tidak boleh memutus status koneksi
+// tablet yang sedang tersambung ke instance lain
+if (config.oeeCron) await resetConnections();
 
 // REST (Express) dan Socket.IO berbagi satu server HTTP dan satu port
 const server = http.createServer(app);

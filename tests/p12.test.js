@@ -6,8 +6,9 @@ import { io as connectSocket } from 'socket.io-client';
 import app from '../src/app.js';
 import { attachRealtime } from '../src/realtime/index.js';
 import {
-  AuditLog, Defect, IngestError, Machine, OeeHourly, OeeShift, RefreshToken, ShiftSession, WorkOrder, WorkOrderHistory,
+  AuditLog, Defect, IngestError, Machine, MachineConnection, OeeHourly, OeeShift, RefreshToken, ShiftSession, WorkOrder, WorkOrderHistory,
 } from '../src/models/index.js';
+import * as connectionRepo from '../src/repositories/connection.repository.js';
 import { diff } from '../src/services/audit.service.js';
 import { overdueInfo, shiftEndAfter } from '../src/services/overview.service.js';
 import * as oeeService from '../src/services/oee.service.js';
@@ -259,7 +260,8 @@ describe('papan seluruh mesin dan beranda', () => {
     const counted = next(screen, 'overview:change', isMine((row) => row.session.output === 2 && row.isConnected));
     await tablet.timeout(3000).emitWithAck('shoot', event());
     await tablet.timeout(3000).emitWithAck('shoot', event());
-    expect((await counted).kpi).toMatchObject({ quality: 1 });
+    // Shift baru beberapa detik: jatah break 60 menit belum boleh mengosongkan OEE
+    expect((await counted).kpi).toMatchObject({ quality: 1, insufficientData: false });
 
     const stopped = next(screen, 'overview:change', isMine((row) => row.state === 'STOP'));
     await tablet.timeout(3000).emitWithAck('state', event({ event: 'ABNORMALITY_START', abnormalityId: 1 }));
@@ -275,6 +277,16 @@ describe('papan seluruh mesin dan beranda', () => {
     // Mesin yang sedang berjalan tidak bisa dinonaktifkan
     const res = await api.patch(`/api/v1/machines/${session.machineId}`).set(bearer(admin)).send({ isActive: false });
     expect([res.status, res.body.error.code]).toEqual([409, 'MACHINE_IN_USE']);
+  });
+
+  it('server menyala lagi: sisa status tersambung dihapus, waktu terakhir terlihat tetap', async () => {
+    const machine = await Machine.findOne({ where: { code: 'MC-03' } });
+    await connectionRepo.markConnected(machine.id);
+    const before = await MachineConnection.findByPk(machine.id);
+    await connectionRepo.resetAll();
+    const after = await MachineConnection.findByPk(machine.id);
+    expect(after.isConnected).toBe(false);
+    expect(after.lastSeenAt).toEqual(before.lastSeenAt);
   });
 
   it('beranda: hari ini termasuk shift berjalan, OEE 7 hari sama dengan laporan', async () => {

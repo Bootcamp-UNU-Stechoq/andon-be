@@ -20,6 +20,16 @@ export async function markDisconnected(machineId) {
   );
 }
 
+/**
+ * Saat server menyala belum ada socket yang tersambung. Baris yang masih TRUE
+ * adalah sisa proses sebelumnya (mati mendadak, atau basis data tertutup lebih
+ * dulu); Playground yang masih hidup menandainya lagi lewat `join`.
+ * `last_seen_at` tidak diubah: itulah terakhir kali mesin benar-benar terlihat.
+ */
+export async function resetAll() {
+  await sequelize.query('UPDATE machine_connections SET is_connected = FALSE WHERE is_connected');
+}
+
 export async function isConnected(machineId) {
   const row = await MachineConnection.findByPk(machineId, { attributes: ['isConnected'] });
   return row?.isConnected ?? false;
