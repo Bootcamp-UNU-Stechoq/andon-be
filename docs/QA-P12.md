@@ -28,6 +28,7 @@ Kasus uji keamanan, audit, papan mesin, dan operasional. Tes otomatis ada di `te
 | 20 | BE dimatikan mendadak saat Playground tersambung, lalu dinyalakan | Status Playground mulai dari terputus, tersambung lagi saat Playground kembali | ya |
 | 21 | `docker build .`, jalankan, `docker stop` | Menyala sebagai pengguna `node`; log "menerima sinyal berhenti" lalu "layanan ditutup" | manual |
 | 22 | `docker run andon-migrate` tanpa `DATABASE_URL_DIRECT` | Berhenti dengan pesan jelas | manual |
+| 23 | Operator meminta `/shift-sessions?open=false&mine=true` | Hanya shift selesai yang dimulainya; shift rekan di mesin yang sama tidak ikut | ya |
 
 ## Sebelum rilis pertama versi ini
 

@@ -173,7 +173,7 @@ Dokumentasi lengkap dan bisa dicoba: `/api/docs` (OpenAPI, `docs/openapi.yaml`).
 | POST | `/work-orders/:id/approve`, `/reject`, `/cancel` | `workorder:approve` |
 | GET | `/monthly-plans?month=`, `/monthly-plans/template` | `workorder:write` |
 | POST | `/monthly-plans/preview`, `/monthly-plans/commit` (multipart `file` + `month`) | `workorder:write` |
-| GET, POST | `/shift-sessions` (`?open=true`), `/shift-sessions/:id`, `/shift-sessions/:id/finish` | `production:operate`, hanya mesin yang dipegang |
+| GET, POST | `/shift-sessions` (`?open=true\|false`, `?mine=true` = dimulai pengguna ini), `/shift-sessions/:id`, `/shift-sessions/:id/finish` | `production:operate`, hanya mesin yang dipegang |
 | POST | `/shift-sessions/:id/force-finish` (P12) | `workorder:approve`, semua mesin |
 | POST | `/shift-sessions/:id/defects` (input NG, P7) | `production:operate`, hanya mesin yang dipegang |
 | GET | `/reports/{productivity,defects,downtime,oee}` dan drill-down-nya (P10) | `analytics:read` |

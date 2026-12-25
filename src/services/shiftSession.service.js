@@ -1,4 +1,4 @@
-import { UniqueConstraintError } from 'sequelize';
+import { Op, UniqueConstraintError } from 'sequelize';
 import { sequelize, ShiftSession, WorkOrder, Defect, DefectLog } from '../models/index.js';
 import * as userRepo from '../repositories/user.repository.js';
 import * as workOrderService from './workOrder.service.js';
@@ -173,11 +173,18 @@ export async function getById(actor, id) {
   return present(await findOwn(actor.sub, id));
 }
 
-/** ?open=true: sesi yang belum diakhiri di mesin pengguna (memulihkan Playground, P7). */
+/**
+ * Sesi di mesin pengguna, terbaru dulu.
+ *   ?open=true   belum diakhiri (memulihkan Playground, P7)
+ *   ?open=false  sudah diakhiri
+ *   ?mine=true   hanya yang dimulai pengguna ini (riwayat di halaman Operator, P12)
+ */
 export async function list(actor, query = {}) {
   const pagination = parsePagination(query);
   const where = { machineId: await userRepo.findMachineIds(actor.sub) };
   if (query.open === 'true') where.finishedAt = null;
+  if (query.open === 'false') where.finishedAt = { [Op.ne]: null };
+  if (query.mine === 'true') where.operatorId = actor.sub;
 
   const { rows, count } = await ShiftSession.findAndCountAll({
     where, order: [['startedAt', 'DESC']], limit: pagination.limit, offset: pagination.offset,

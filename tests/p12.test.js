@@ -341,6 +341,25 @@ describe('akhiri paksa shift', () => {
   });
 });
 
+describe('riwayat shift Operator', () => {
+  const list = async (token, query) => (await api.get('/api/v1/shift-sessions').query(query).set(bearer(token))).body;
+
+  it('open=false hanya yang sudah diakhiri; mine=true hanya milik sendiri', async () => {
+    const [all, closed, mine] = await Promise.all([list(operator, {}), list(operator, { open: 'false' }), list(operator, { open: 'false', mine: 'true' })]);
+    expect(closed.data.length).toBeGreaterThan(0);
+    expect(closed.data.every((row) => row.finishedAt)).toBe(true);
+    expect(closed.meta.total).toBeLessThanOrEqual(all.meta.total);
+    expect(mine.meta.total).toBe(closed.meta.total);
+    expect(mine.data.every((row) => row.operatorId === 3)).toBe(true);
+
+    // Rekan di mesin yang sama melihat sesi mesin itu, tetapi bukan sebagai miliknya
+    const colleague = await createUser({ machineIds: [1, 2] });
+    const token = await login(colleague.email, 'rahasia-lama');
+    expect((await list(token, { open: 'false' })).meta.total).toBe(closed.meta.total);
+    expect((await list(token, { open: 'false', mine: 'true' })).meta.total).toBe(0);
+  });
+});
+
 describe('pembersihan harian', () => {
   it('menghapus token kedaluwarsa > 30 hari dan penolakan lama, menyimpan sisanya', async () => {
     const token = (days) => RefreshToken.create({
