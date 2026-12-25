@@ -21,6 +21,13 @@ if (env === 'production' && process.env.JWT_ACCESS_SECRET.length < 32) {
   throw new Error('JWT_ACCESS_SECRET produksi minimal 32 karakter acak');
 }
 
+/** Angka ≥ 0 dari variabel lingkungan; kosong atau bukan angka = bawaan. */
+const number = (name, fallback) => {
+  const value = Number(process.env[name]);
+  return process.env[name] && Number.isFinite(value) && value >= 0 ? value : fallback;
+};
+const onOff = (name, fallback) => (process.env[name] ? process.env[name] === 'on' : fallback);
+
 const config = {
   env,
   port: Number(process.env.PORT) || 3000,
@@ -36,6 +43,22 @@ const config = {
     .split(',')
     .map((origin) => origin.trim())
     .filter(Boolean),
+  // Jumlah proxy tepercaya di depan aplikasi (P12). Dipakai Express untuk
+  // membaca IP klien dari X-Forwarded-For (batas percobaan login, log).
+  // Host seperti Railway/Render punya satu; 0 di laptop.
+  trustProxy: number('TRUST_PROXY', env === 'production' ? 1 : 0),
+  // Produksi memeriksa sertifikat basis data (P12). DB_SSL_VERIFY=off hanya
+  // untuk server dengan sertifikat buatan sendiri di jaringan tertutup.
+  dbSslVerify: onOff('DB_SSL_VERIFY', true),
+  // Query yang lebih lama dari ini dianggap gagal, agar satu laporan berat
+  // tidak menahan koneksi selamanya
+  dbQueryTimeoutMs: number('DB_QUERY_TIMEOUT_MS', 30_000),
+  // Swagger UI di /api/docs: mati di produksi kecuali API_DOCS=on
+  apiDocs: onOff('API_DOCS', env !== 'production'),
+  // Login gagal yang diizinkan per email+IP dalam 15 menit
+  loginMaxAttempts: number('LOGIN_MAX_ATTEMPTS', 10) || 10,
+  // Catatan event yang ditolak dihapus setelah sekian hari
+  ingestErrorRetentionDays: number('INGEST_ERROR_RETENTION_DAYS', 90) || 90,
   // Cron agregasi OEE per jam (P9). Hanya boleh berjalan di satu instance:
   // OEE_CRON=off di instance lain
   oeeCron: process.env.OEE_CRON !== 'off',

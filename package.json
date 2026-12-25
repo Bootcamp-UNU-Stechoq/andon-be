@@ -1,7 +1,7 @@
 {
   "name": "andon-backend",
   "version": "1.0.0",
-  "description": "BE Andon OEE: autentikasi, hak akses, masterdata (P5), work order dan Playground (P6), mesin keadaan (P7), Andon realtime (P9)",
+  "description": "BE Andon OEE: autentikasi, hak akses, masterdata (P5), work order dan Playground (P6), mesin keadaan (P7), Andon realtime (P9), laporan (P10), kelas produksi (P11–P12)",
   "main": "server.js",
   "scripts": {
     "dev": "node --watch server.js",
@@ -24,11 +24,14 @@
   "license": "UNLICENSED",
   "dependencies": {
     "bcryptjs": "^3.0.3",
+    "compression": "^1.8.2",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",
     "dotenv": "^18.0.9",
     "exceljs": "^4.4.0",
     "express": "^5.3.0",
+    "express-rate-limit": "^8.7.6",
+    "helmet": "^9.0.0",
     "jsonwebtoken": "^9.0.3",
     "multer": "^2.5.0",
     "node-cron": "^4.6.0",
@@ -52,5 +55,10 @@
   "engines": {
     "node": ">=20"
   },
-  "private": true
+  "private": true,
+  "overrides": {
+    "exceljs": {
+      "unzipper": "^0.12.5"
+    }
+  }
 }

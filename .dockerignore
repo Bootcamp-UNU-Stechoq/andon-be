@@ -1,0 +1,12 @@
+.git
+.gitlab-ci.yml
+node_modules
+coverage
+*.log
+.env
+.env.*
+latihan
+postman
+tests
+docs/*
+!docs/openapi.yaml

@@ -8,7 +8,8 @@ import { publishState as publishAndonState, publishHourly } from './andon.servic
 import { WO_STATUS_LABELS } from '../constants.js';
 import { AppError, parsePagination, parseWith } from '../utils/helpers.js';
 import logger from '../logger.js';
-import { startSessionSchema, defectReportSchema } from '../validators/index.js';
+import * as oeeRepo from '../repositories/oee.repository.js';
+import { startSessionSchema, defectReportSchema, forceFinishSchema } from '../validators/index.js';
 
 // Sesi shift: start shift → Shoot dan perubahan keadaan → finish shift.
 //   start/finish dan input NG lewat REST (jarang, butuh jawaban lengkap)
@@ -26,10 +27,8 @@ export { CLOCK_SKEW_MS } from './machineState.js';
  */
 async function present(session, { transaction } = {}) {
   const { id, workOrderId, machineId, operatorId, startedAt, finishedAt, state, stateSince, output } = session;
-  const [workOrder, { ng, totals }] = await Promise.all([
-    workOrderService.reload(workOrderId, { transaction }),
-    sessionTotals(id, { transaction }),
-  ]);
+  const workOrder = await workOrderService.reload(workOrderId, { transaction });
+  const { ng, totals } = await sessionTotals(id, { transaction });
   return { id, workOrderId, machineId, operatorId, startedAt, finishedAt, state, stateSince, output, ng, totals, workOrder };
 }
 
@@ -104,25 +103,66 @@ export async function start(actor, body) {
   }
 }
 
+/** Tutup sesi pada waktu `at`, kunci KPI, selesaikan WO. Baris sesi sudah dikunci pemanggil. */
+async function close(session, { at, actor, action, reason = null }, transaction) {
+  // Keadaan dan jeda yang masih berjalan (misalnya finish saat Break) ditutup di sini
+  await session.update({ finishedAt: at, state: 'IDLE', stateSince: at }, { transaction });
+  await closeSessionLogs(session.id, at, { transaction });
+  // KPI final dikunci di transaksi yang sama (P9): oee_hourly terakhir,
+  // oee_shift dengan locked_at, oee_daily tanggal produksi itu
+  await oeeService.lockShift(session, { transaction });
+
+  const workOrder = await WorkOrder.findByPk(session.workOrderId, { transaction, lock: transaction.LOCK.UPDATE });
+  if (workOrder.status === 'IN_PROGRESS') {
+    await workOrder.update({ status: 'FINISHED' }, { transaction });
+    await workOrderService.recordHistory(workOrder, { action, fromStatus: 'IN_PROGRESS', reason, userId: actor.sub }, { transaction });
+  }
+  return present(session, { transaction });
+}
+
+/** Kejadian terakhir sesi (Shoot, perpindahan keadaan, NG), batas paling awal waktu selesai. */
+async function lastEventAt(session, transaction) {
+  const lastNg = await DefectLog.max('occurredAt', { where: { shiftSessionId: session.id }, transaction });
+  return new Date(Math.max(...[session.startedAt, session.stateSince, session.lastCycleAt, lastNg].map((at) => (at ? new Date(at).getTime() : 0))));
+}
+
+/**
+ * Akhiri paksa (P12) oleh Supervisor: shift yang lupa di-finish menahan mesin
+ * (MACHINE_BUSY) dan terus menambah waktu berhenti. Berbeda dari membatalkan
+ * WO, hasil produksinya tetap sah: WO menjadi Selesai dan KPI dikunci.
+ * `finishedAt` boleh mundur sampai kejadian terakhir, agar jam kosong setelah
+ * operator pulang tidak ikut dihitung.
+ */
+export async function forceFinish(actor, id, body) {
+  const { reason, finishedAt } = parseWith(forceFinishSchema, body);
+  if (!reason) throw new AppError(400, 'REASON_REQUIRED', 'Alasan wajib diisi');
+
+  const finished = await sequelize.transaction(async (transaction) => {
+    const session = await ShiftSession.findByPk(id, { transaction, lock: transaction.LOCK.UPDATE });
+    if (!session) throw new AppError(404, 'NOT_FOUND', 'Sesi shift tidak ditemukan');
+    if (session.finishedAt) throw sessionClosed();
+
+    const now = new Date();
+    const at = finishedAt ? new Date(finishedAt) : now;
+    const earliest = await lastEventAt(session, transaction);
+    if (at > now || at < earliest) {
+      throw new AppError(422, 'INVALID_TIME', 'Waktu selesai harus di antara kejadian terakhir di mesin dan sekarang',
+        { earliest: earliest.toISOString(), latest: now.toISOString() });
+    }
+    // Cron sudah menulis baris jam setelah waktu selesai yang dimundurkan
+    await oeeRepo.deleteHourlyFrom(session.id, at, { transaction });
+    return close(session, { at, actor, action: 'FORCE_FINISH', reason }, transaction);
+  });
+  logger.warn({ event: 'shift:force-finish', shiftSessionId: finished.id, machineId: finished.machineId, userId: actor.sub, reason }, 'shift diakhiri paksa');
+  publishState(finished);
+  return finished;
+}
+
 export async function finish(actor, id) {
   const finished = await sequelize.transaction(async (transaction) => {
     const session = await findOwn(actor.sub, id, { transaction, lock: transaction.LOCK.UPDATE });
     if (session.finishedAt) throw sessionClosed();
-
-    // Keadaan dan jeda yang masih berjalan (misalnya finish saat Break) ditutup di sini
-    const now = new Date();
-    await session.update({ finishedAt: now, state: 'IDLE', stateSince: now }, { transaction });
-    await closeSessionLogs(session.id, now, { transaction });
-    // KPI final dikunci di transaksi yang sama (P9): oee_hourly terakhir,
-    // oee_shift dengan locked_at, oee_daily tanggal produksi itu
-    await oeeService.lockShift(session, { transaction });
-
-    const workOrder = await WorkOrder.findByPk(session.workOrderId, { transaction, lock: transaction.LOCK.UPDATE });
-    if (workOrder.status === 'IN_PROGRESS') {
-      await workOrder.update({ status: 'FINISHED' }, { transaction });
-      await workOrderService.recordHistory(workOrder, { action: 'FINISH', fromStatus: 'IN_PROGRESS', userId: actor.sub }, { transaction });
-    }
-    return present(session, { transaction });
+    return close(session, { at: new Date(), actor, action: 'FINISH' }, transaction);
   });
   logger.info({ event: 'shift:finish', shiftSessionId: finished.id, machineId: finished.machineId, output: finished.output }, 'shift selesai, KPI dikunci');
   publishState(finished);

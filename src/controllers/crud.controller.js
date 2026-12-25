@@ -12,10 +12,10 @@ export default function crudController(service) {
       sendSuccess(res, await service.getById(req.params.id));
     },
     async create(req, res) {
-      sendSuccess(res, await service.create(req.body), { status: 201 });
+      sendSuccess(res, await service.create(req.body, req.user), { status: 201 });
     },
     async update(req, res) {
-      sendSuccess(res, await service.update(req.params.id, req.body));
+      sendSuccess(res, await service.update(req.params.id, req.body, req.user));
     },
   };
 }

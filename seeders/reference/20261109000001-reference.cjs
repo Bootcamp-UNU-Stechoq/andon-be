@@ -23,8 +23,9 @@ const bcrypt = require('bcryptjs');
 //   workorder:read_all  melihat work order semua mesin; tanpa izin ini hanya
 //                       mesin yang dipegang (filter baris Operator)
 //   user:read           membaca daftar pengguna (berisi email semua orang)
+//   audit:read          membaca jejak perubahan masterdata dan pengguna (P12)
 const ROLE_PERMISSIONS = {
-  Admin: ['masterdata:read', 'masterdata:write', 'user:read', 'workorder:read', 'workorder:read_all', 'workorder:write', 'workorder:approve', 'analytics:read', 'andon:read'],
+  Admin: ['masterdata:read', 'masterdata:write', 'user:read', 'audit:read', 'workorder:read', 'workorder:read_all', 'workorder:write', 'workorder:approve', 'analytics:read', 'andon:read'],
   Supervisor: ['masterdata:read', 'workorder:read', 'workorder:read_all', 'workorder:write', 'workorder:approve', 'analytics:read', 'andon:read'],
   Operator: ['masterdata:read', 'workorder:read', 'production:operate'],
   Display: ['andon:read'],

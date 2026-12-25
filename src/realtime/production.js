@@ -8,6 +8,7 @@ import handleState, { findDuplicate as findState } from '../services/handlers/st
 import { publishConnection } from '../services/andon.service.js';
 import { AppError } from '../utils/helpers.js';
 import { requirePermission } from './socketAuth.js';
+import { userRoom } from './hub.js';
 import logger from '../logger.js';
 
 /*
@@ -78,6 +79,7 @@ export default function setupProduction(io) {
 
   nsp.on('connection', (socket) => {
     const { sub: userId } = socket.data.user;
+    socket.join(userRoom(userId));
     socket.data.joinedMachines = new Set();
 
     /** Hasil handler → ack. Penolakan dicatat di ingest_errors. */

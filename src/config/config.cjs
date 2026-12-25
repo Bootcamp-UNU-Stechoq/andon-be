@@ -7,9 +7,11 @@ const base = {
   logging: false,
 };
 
-// NeonDB dan host terkelola lain mewajibkan SSL
+// NeonDB dan host terkelola lain mewajibkan SSL. Sertifikat diperiksa kecuali
+// DB_SSL_VERIFY=off (sama dengan src/config/env.js)
+const verify = !process.env.DB_SSL_VERIFY || process.env.DB_SSL_VERIFY === 'on';
 const ssl = (url) => (url && /sslmode=require/.test(url)
-  ? { dialectOptions: { ssl: { require: true, rejectUnauthorized: false } } }
+  ? { dialectOptions: { ssl: { require: true, rejectUnauthorized: verify } } }
   : {});
 
 module.exports = {
@@ -22,7 +24,7 @@ module.exports = {
   production: {
     ...base,
     url: process.env.MIGRATING ? process.env.DATABASE_URL_DIRECT : process.env.DATABASE_URL,
-    dialectOptions: { ssl: { require: true, rejectUnauthorized: false } },
+    dialectOptions: { ssl: { require: true, rejectUnauthorized: verify } },
     pool: { max: 5, idle: 10000 },
   },
 };

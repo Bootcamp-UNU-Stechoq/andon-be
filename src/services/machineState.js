@@ -108,16 +108,15 @@ export async function closeSessionLogs(shiftSessionId, at, { transaction }) {
  *           yang sedang berjalan dihitung FE dari state + since.
  */
 export async function sessionTotals(shiftSessionId, { transaction } = {}) {
-  const [rows, ng] = await Promise.all([
-    DowntimeLog.findAll({
-      where: { shiftSessionId, endedAt: { [Op.ne]: null } },
-      attributes: ['type', [fn('SUM', col('duration_sec')), 'sec']],
-      group: ['type'],
-      raw: true,
-      transaction,
-    }),
-    DefectLog.sum('qty', { where: { shiftSessionId }, transaction }),
-  ]);
+  // Berurutan: satu transaksi = satu koneksi, pg tidak menerima dua query bersamaan
+  const rows = await DowntimeLog.findAll({
+    where: { shiftSessionId, endedAt: { [Op.ne]: null } },
+    attributes: ['type', [fn('SUM', col('duration_sec')), 'sec']],
+    group: ['type'],
+    raw: true,
+    transaction,
+  });
+  const ng = await DefectLog.sum('qty', { where: { shiftSessionId }, transaction });
   const totals = { STOP: 0, BREAK: 0, SETUP: 0 };
   for (const row of rows) totals[DOWNTIME_STATE[row.type]] = Number(row.sec);
   return { ng: ng || 0, totals };

@@ -13,6 +13,8 @@ router.get('/', ...canOperate, asyncHandler(c.list));
 router.post('/', ...canOperate, asyncHandler(c.start));
 router.get('/:id', ...canOperate, asyncHandler(c.get));
 router.post('/:id/finish', ...canOperate, asyncHandler(c.finish));
+// P12: Supervisor mengakhiri shift yang lupa ditutup, di mesin mana pun
+router.post('/:id/force-finish', authenticate, authorize('workorder:approve'), asyncHandler(c.forceFinish));
 router.post('/:id/defects', ...canOperate, asyncHandler(c.reportDefect));
 
 export default router;

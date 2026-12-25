@@ -18,6 +18,21 @@ export const loginSchema = z.object({
   password: z.string({ error: 'Kata sandi wajib diisi' }).min(1, 'Kata sandi wajib diisi'),
 });
 
+// bcrypt hanya membaca 72 byte pertama; lebih dari itu diam-diam terpotong
+export const changePasswordSchema = z.object({
+  currentPassword: z.string({ error: 'Kata sandi saat ini wajib diisi' }).min(1, 'Kata sandi saat ini wajib diisi'),
+  newPassword: z.string({ error: 'Kata sandi baru wajib diisi' })
+    .min(8, 'Kata sandi baru minimal 8 karakter').max(72, 'Kata sandi baru maksimal 72 karakter'),
+}).refine((data) => data.currentPassword !== data.newPassword, {
+  path: ['newPassword'], message: 'Kata sandi baru harus berbeda dari kata sandi saat ini',
+});
+
+export const forceFinishSchema = z.object({
+  reason: z.string().trim().max(500, 'Alasan maksimal 500 karakter').optional(),
+  // Kosong = sekarang
+  finishedAt: z.iso.datetime({ offset: true, error: 'finishedAt harus waktu ISO 8601' }).optional(),
+});
+
 export const shiftSchema = z.object({
   name: required('Nama shift wajib diisi'),
   startTime: z.string({ error: 'Jam mulai wajib diisi' }).regex(TIME_PATTERN, 'Format jam harus HH:mm'),

@@ -57,3 +57,19 @@ describe('produksi gagal cepat', () => {
     expect((await loadConfig({ NODE_ENV: 'test', LOG_LEVEL: undefined, DATABASE_URL_TEST: 'postgres://t' })).logLevel).toBe('silent');
   });
 });
+
+// P12: bawaan aman di produksi, longgar di laptop
+describe('bawaan P12', () => {
+  const clean = { TRUST_PROXY: undefined, DB_SSL_VERIFY: undefined, API_DOCS: undefined };
+
+  it('produksi: satu proxy, sertifikat basis data diperiksa, Swagger mati', async () => {
+    const config = await loadConfig({ NODE_ENV: 'production', ...clean });
+    expect(config).toMatchObject({ trustProxy: 1, dbSslVerify: true, apiDocs: false });
+  });
+
+  it('laptop: tanpa proxy, Swagger menyala; variabel menimpa bawaan', async () => {
+    expect(await loadConfig({ NODE_ENV: 'development', ...clean })).toMatchObject({ trustProxy: 0, apiDocs: true });
+    expect(await loadConfig({ NODE_ENV: 'production', TRUST_PROXY: '2', DB_SSL_VERIFY: 'off', API_DOCS: 'on' }))
+      .toMatchObject({ trustProxy: 2, dbSslVerify: false, apiDocs: true });
+  });
+});

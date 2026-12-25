@@ -1,0 +1,29 @@
+# Pemeriksaan otomatis untuk setiap push dan merge request
+image: node:22
+
+cache:
+  key:
+    files:
+      - package-lock.json
+  paths:
+    - .npm
+
+test:
+  services:
+    - name: postgres:16
+      alias: postgres
+  variables:
+    POSTGRES_USER: andon
+    POSTGRES_PASSWORD: andon
+    POSTGRES_DB: andon_test
+    DATABASE_URL_TEST: postgres://andon:andon@postgres:5432/andon_test
+    JWT_ACCESS_SECRET: rahasia-khusus-ci-minimal-32-karakter
+  before_script:
+    - npm ci --cache .npm --prefer-offline
+  script:
+    - npm test
+
+audit:
+  script:
+    # Hanya dependensi yang ikut ke produksi
+    - npm audit --omit=dev --audit-level=high

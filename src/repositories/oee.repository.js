@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { QueryTypes } from 'sequelize';
+import { Op, QueryTypes } from 'sequelize';
 import { sequelize, OeeHourly, OeeShift, OeeDaily } from '../models/index.js';
 
 // Query OEE (P9). Agregasi memakai raw SQL (generate_series, pemotongan
@@ -47,6 +47,10 @@ export function upsertHourly(machineId, shiftSessionId, rows, { transaction } = 
     },
   );
 }
+
+/** Hapus baris jam yang mulai pada atau setelah `at` (waktu selesai dimundurkan, P12). */
+export const deleteHourlyFrom = (shiftSessionId, at, { transaction } = {}) =>
+  OeeHourly.destroy({ where: { shiftSessionId, hourStart: { [Op.gte]: at } }, transaction });
 
 const TOTALS_SQL = `
   SELECT (ss.started_at AT TIME ZONE 'Asia/Jakarta')::date AS production_date,

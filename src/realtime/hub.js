@@ -12,6 +12,9 @@
 let io = null;
 
 export const andonRoom = (machineCode) => `andon:${machineCode}`;
+/** Papan seluruh mesin (P12). Sengaja tidak berawalan `andon:` (awalan room per mesin). */
+export const OVERVIEW_ROOM = 'overview';
+export const userRoom = (userId) => `user:${userId}`;
 
 export function init(instance) {
   io = instance;
@@ -36,6 +39,21 @@ export function andon(machineCode, change) {
   andonNsp()?.to(andonRoom(machineCode)).emit('andon:change', {
     ...change, machineCode, serverTime: new Date().toISOString(),
   });
+}
+
+/** Ada papan seluruh mesin yang sedang dibuka? */
+export function overviewWatching() {
+  return (andonNsp()?.adapter.rooms.get(OVERVIEW_ROOM)?.size ?? 0) > 0;
+}
+
+/** Baris terbaru satu mesin untuk papan; menggantikan baris lama, bukan selisih. */
+export function overview(row) {
+  andonNsp()?.to(OVERVIEW_ROOM).emit('overview:change', { ...row, serverTime: new Date().toISOString() });
+}
+
+/** Putuskan semua socket seorang pengguna; FE menyambung ulang dan izinnya diperiksa lagi. */
+export function disconnectUser(userId) {
+  for (const namespace of ['/production', '/andon']) io?.of(namespace).in(userRoom(userId)).disconnectSockets();
 }
 
 /** Peringatan lini untuk SEMUA layar Andon. */

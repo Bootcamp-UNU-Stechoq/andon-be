@@ -9,6 +9,10 @@ export async function finish(req, res) {
   sendSuccess(res, await shiftSessionService.finish(req.user, req.params.id));
 }
 
+export async function forceFinish(req, res) {
+  sendSuccess(res, await shiftSessionService.forceFinish(req.user, req.params.id, req.body));
+}
+
 export async function get(req, res) {
   sendSuccess(res, await shiftSessionService.getById(req.user, req.params.id));
 }

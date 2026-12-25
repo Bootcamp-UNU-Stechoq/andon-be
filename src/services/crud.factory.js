@@ -1,5 +1,6 @@
 import { Op, fn, col, where as sqlWhere } from 'sequelize';
 import { sequelize } from '../models/index.js';
+import * as audit from './audit.service.js';
 import { AppError, parsePagination, parseWith } from '../utils/helpers.js';
 
 /**
@@ -8,19 +9,25 @@ import { AppError, parsePagination, parseWith } from '../utils/helpers.js';
  *
  * Opsi:
  *   label             nama untuk pesan error, misalnya 'Shift'
+ *   entity            nama di audit_logs, sama dengan path REST: 'shifts'
  *   schema            schema Zod untuk buat dan ubah (field tak dikenal dibuang)
  *   updateSchema      schema khusus ubah bila berbeda (misalnya kata sandi opsional)
  *   searchFields      kolom yang dicari oleh ?search=
  *   filters           filter tambahan dari query, misalnya { roleId: (v) => ({ roleId: Number(v) }) }
  *   unique            [{ field, code, message }] diperiksa tanpa peduli huruf besar/kecil → 409
  *   include, present  relasi yang ikut dibaca, dan cara membentuk JSON keluaran
- *   beforeCreate(data, t), beforeUpdate(row, data, t), beforeDeactivate(row, t), afterSave(row, data, t)
+ *   beforeCreate(data, t), beforeUpdate(row, data, t, actor), beforeDeactivate(row, t), afterSave(row, data, t)
+ *   afterCommit(row, data, changes)  setelah COMMIT, untuk hal di luar basis data
+ *
+ * `actor` = req.user pelaku. Setiap buat dan ubah dicatat di audit_logs dalam
+ * transaksi yang sama; PATCH tanpa perubahan tidak menghasilkan catatan.
  *
  * Masterdata tidak dihapus. Menonaktifkan = PATCH { isActive: false },
  * dan saat itu hook beforeDeactivate dijalankan.
  */
 export default function crud(Model, {
   label,
+  entity,
   schema,
   updateSchema = schema,
   searchFields = [],
@@ -32,6 +39,7 @@ export default function crud(Model, {
   beforeUpdate,
   beforeDeactivate,
   afterSave,
+  afterCommit,
 } = {}) {
   // Nilai unik dibandingkan tanpa peduli huruf besar/kecil: "pagi" bentrok dengan "Pagi"
   async function assertUnique(data, selfId, transaction) {
@@ -56,6 +64,17 @@ export default function crud(Model, {
     const row = await Model.findByPk(id, { include, transaction });
     if (!row) throw new AppError(404, 'NOT_FOUND', `${label} tidak ditemukan`);
     return row;
+  }
+
+  /** Tulis audit; hash kata sandi tidak pernah dicatat, hanya bahwa ia diganti. */
+  async function writeAudit(actor, action, before, after, data, transaction) {
+    const changes = audit.diff(before, after);
+    if (before && data.passwordHash) changes.push({ field: 'password', from: null, to: null });
+    if (before && changes.length === 0) return changes;
+    await audit.record({
+      userId: actor?.sub, action, entity, entityId: after.id, entityLabel: audit.labelOf(after), changes,
+    }, { transaction });
+    return changes;
   }
 
   return {
@@ -88,35 +107,40 @@ export default function crud(Model, {
       return present(await findRow(id));
     },
 
-    async create(input) {
+    async create(input, actor) {
       const data = parseWith(schema, input);
-      const row = await sequelize.transaction(async (t) => {
+      return sequelize.transaction(async (t) => {
         await assertUnique(data, null, t);
         if (beforeCreate) await beforeCreate(data, t);
         const created = await Model.create(data, { transaction: t });
         if (afterSave) await afterSave(created, data, t);
-        return created;
+        const saved = present(await findRow(created.id, t));
+        await writeAudit(actor, 'CREATE', null, saved, data, t);
+        return saved;
       });
-      return present(await findRow(row.id));
     },
 
     // PATCH boleh mengirim sebagian field, jadi yang divalidasi adalah
     // gabungan data lama dan data baru
-    async update(id, input) {
-      await sequelize.transaction(async (t) => {
+    async update(id, input, actor) {
+      const { saved, data, changes } = await sequelize.transaction(async (t) => {
         const row = await findRow(id, t);
-        const data = parseWith(updateSchema, { ...present(row), ...input });
+        const before = present(row);
+        const data = parseWith(updateSchema, { ...before, ...input });
         await assertUnique(data, row.id, t);
         if (row.isActive && data.isActive === false && beforeDeactivate) await beforeDeactivate(row, t);
-        if (beforeUpdate) await beforeUpdate(row, data, t);
+        if (beforeUpdate) await beforeUpdate(row, data, t, actor);
         await row.update(data, { transaction: t });
         if (afterSave) await afterSave(row, data, t);
+        const saved = present(await findRow(id, t));
+        return { saved, data, changes: await writeAudit(actor, 'UPDATE', before, saved, data, t) };
       });
-      return present(await findRow(id));
+      if (afterCommit) afterCommit(saved, data, changes);
+      return saved;
     },
 
-    async deactivate(id) {
-      return this.update(id, { isActive: false });
+    async deactivate(id, actor) {
+      return this.update(id, { isActive: false }, actor);
     },
   };
 }

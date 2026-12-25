@@ -3,7 +3,7 @@ import config from './env.js';
 
 // Produksi selalu SSL (NeonDB mewajibkannya); di tempat lain bila URL memintanya
 const ssl = config.env === 'production' || /sslmode=require/.test(config.databaseUrl)
-  ? { dialectOptions: { ssl: { require: true, rejectUnauthorized: false } } }
+  ? { ssl: { require: true, rejectUnauthorized: config.dbSslVerify } }
   : {};
 
 // Semua waktu disimpan dan dikirim dalam UTC (kontrak FE bagian 1).
@@ -15,7 +15,13 @@ const sequelize = new Sequelize(config.databaseUrl, {
   timezone: '+00:00',
   logging: false,
   ...(config.env === 'production' && { pool: { max: 5, idle: 10000 } }),
-  ...ssl,
+  dialectOptions: {
+    ...ssl,
+    // Dihitung di klien pg, bukan parameter startup `statement_timeout`:
+    // PgBouncer (URL pooled NeonDB) menolak parameter startup itu
+    query_timeout: config.dbQueryTimeoutMs || undefined,
+    connectionTimeoutMillis: 10_000,
+  },
 });
 
 export async function connectDatabase() {

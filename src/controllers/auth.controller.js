@@ -37,6 +37,14 @@ export async function refresh(req, res) {
   sendSuccess(res, { token: accessToken, accessToken, expiresIn });
 }
 
+export async function changePassword(req, res) {
+  const { accessToken, expiresIn, refreshToken } = await authService.changePassword(
+    req.user.sub, req.body, { userAgent: req.get('user-agent') },
+  );
+  res.cookie(COOKIE, refreshToken, cookieOptions);
+  sendSuccess(res, { token: accessToken, accessToken, expiresIn });
+}
+
 export async function logout(req, res) {
   const presented = req.cookies?.[COOKIE];
   if (presented) await tokenService.revokeFamily(presented);

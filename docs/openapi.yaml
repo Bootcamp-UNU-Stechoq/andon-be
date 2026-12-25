@@ -5,7 +5,8 @@ info:
   description: |
     BE Andon OEE: autentikasi, hak akses, dan masterdata (P5); rencana bulanan,
     work order harian, dan sesi shift Playground (P6); laporan Production Analytics
-    dan drill-down (P10, tag **Laporan**); `/health` dan `/ready` di akar server (P11).
+    dan drill-down (P10, tag **Laporan**); `/health` dan `/ready` di akar server (P11);
+    beranda, papan mesin, audit, ganti kata sandi, dan akhiri paksa shift (P12).
 
     Shoot TIDAK lewat REST, tetapi lewat Socket.IO namespace `/production`
     (lihat `x-socketio` di akhir berkas ini dan README).
@@ -37,6 +38,42 @@ components:
     drillShiftId: { in: query, name: shiftId, schema: { type: integer }, description: 'Drill-down: shift batang (groupBy=shift); harus termasuk shiftIds bila diisi' }
     drillMachineId: { in: query, name: machineId, schema: { type: integer }, description: 'Drill-down: mesin batang; harus termasuk machineIds bila diisi' }
   schemas:
+    MachineOverview:
+      type: object
+      properties:
+        machine: { type: object, properties: { id: { type: integer }, code: { type: string }, name: { type: string }, line: { type: string } } }
+        isConnected: { type: boolean, description: Playground mesin itu tersambung }
+        lastSeenAt: { type: string, format: date-time, nullable: true }
+        state: { type: string, enum: [IDLE, RUNNING, STOP, BREAK, SETUP] }
+        since: { type: string, format: date-time, nullable: true }
+        abnormality: { type: object, nullable: true, properties: { code: { type: string }, name: { type: string } } }
+        session:
+          type: object
+          nullable: true
+          description: null = tidak ada shift berjalan
+          properties:
+            id: { type: integer }
+            startedAt: { type: string, format: date-time }
+            operatorName: { type: string, nullable: true }
+            shiftName: { type: string, nullable: true }
+            output: { type: integer }
+            ng: { type: integer }
+            overdue: { type: boolean, description: 'Mungkin lupa di-finish: 2 jam setelah jam selesai shift, atau 12 jam setelah mulai' }
+            suggestedFinishAt: { type: string, format: date-time, description: Saran waktu untuk force-finish }
+        workOrder: { type: object, nullable: true, properties: { id: { type: integer }, number: { type: string }, partNumber: { type: string }, partName: { type: string }, plannedQty: { type: integer }, plannedCtSec: { type: number } } }
+        lastCtSec: { type: number, nullable: true }
+        kpi: { type: object, nullable: true, properties: { oee: { type: number }, availability: { type: number }, performance: { type: number }, quality: { type: number }, downtimeSec: { type: integer }, insufficientData: { type: boolean } } }
+    AuditLog:
+      type: object
+      properties:
+        id: { type: integer }
+        createdAt: { type: string, format: date-time }
+        user: { type: object, nullable: true, properties: { id: { type: integer }, name: { type: string } } }
+        action: { type: string, enum: [CREATE, UPDATE] }
+        entity: { type: string, example: machines }
+        entityId: { type: integer }
+        entityLabel: { type: string, example: MC-01, description: Kode atau nama saat kejadian }
+        changes: { type: array, description: Kata sandi hanya dicatat bahwa ia berubah, items: { type: object, properties: { field: { type: string }, from: { nullable: true }, to: { nullable: true } } } }
     Error:
       type: object
       properties:
@@ -162,7 +199,7 @@ components:
                 type: object
                 properties:
                   id: { type: integer }
-                  action: { type: string, enum: [CREATE, GENERATE, SUBMIT, APPROVE, REJECT, CANCEL, START, FINISH] }
+                  action: { type: string, enum: [CREATE, GENERATE, SUBMIT, APPROVE, REJECT, CANCEL, START, FINISH, FORCE_FINISH] }
                   fromStatus: { type: string, nullable: true }
                   toStatus: { type: string }
                   reason: { type: string, nullable: true }
@@ -329,6 +366,7 @@ paths:
         '200': { description: 'OK. { data: { token, accessToken, expiresIn, user: { id, name, role } } }' }
         '400': { $ref: '#/components/responses/Invalid' }
         '401': { description: INVALID_CREDENTIALS }
+        '429': { description: 'TOO_MANY_ATTEMPTS: terlalu banyak login gagal untuk email+IP ini (bawaan 10 per 15 menit); header Retry-After, details { retryAfterSec }' }
   /auth/refresh:
     post:
       tags: [Auth]
@@ -350,8 +388,55 @@ paths:
       tags: [Auth]
       summary: Pengguna yang sedang login beserta izinnya
       responses:
-        '200': { description: 'OK. { data: { id, name, role, permissions } }' }
+        '200': { description: 'OK. { data: { id, name, email, nik, role, permissions } }' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+  /auth/change-password:
+    post:
+      tags: [Auth]
+      summary: Ganti kata sandi sendiri (P12)
+      description: Semua sesi lama dicabut dan socket diputus, termasuk di perangkat lain. Sesi ini langsung mendapat access token dan cookie baru.
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [currentPassword, newPassword], properties: { currentPassword: { type: string }, newPassword: { type: string, minLength: 8, maxLength: 72 } } } } } }
+      responses:
+        '200': { description: 'OK. { data: { token, accessToken, expiresIn } } + cookie baru' }
+        '400': { description: 'VALIDATION_ERROR per field; kata sandi lama salah ada di currentPassword' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { description: TOO_MANY_ATTEMPTS }
+
+  /dashboard:
+    get:
+      tags: [Beranda]
+      summary: Ringkasan beranda (analytics:read, P12)
+      description: |
+        `production` = hari ini (WIB) TERMASUK shift yang masih berjalan; rencana = WO hari ini yang sudah disetujui.
+        `achievement`/`okRatio` null bila pembaginya nol. `oee` = tujuh hari terakhir, hanya shift terkunci,
+        bentuk `summary` dan `series` sama dengan `/reports/oee`.
+      responses:
+        '200': { description: 'OK. { data: { date, production: { actual, plan, ng, sessionCount, abnormalitySec, setupSec, breakSec, achievement, okRatio }, workOrders: { today: { <status>: jumlah }, waitingApproval }, oee: { from, to, summary, series } } }' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /andon/overview:
+    get:
+      tags: [Andon]
+      summary: Keadaan semua mesin aktif (andon:read, P12)
+      description: Bentuk baris sama dengan ack `overview:subscribe` dan event `overview:change` di Socket.IO `/andon`, yang mendorong perubahannya seketika.
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: '#/components/schemas/MachineOverview' } } } } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /audit-logs:
+    get:
+      tags: [Audit]
+      summary: Jejak perubahan masterdata, pengguna, dan kata sandi (audit:read, P12)
+      parameters:
+        - { in: query, name: entity, schema: { type: string, enum: [shifts, machines, items, abnormalities, production-setups, defects, roles, users] } }
+        - { in: query, name: entityId, schema: { type: integer } }
+        - { in: query, name: userId, schema: { type: integer }, description: Pelaku }
+        - { in: query, name: from, schema: { type: string, format: date }, description: Tanggal WIB }
+        - { in: query, name: to, schema: { type: string, format: date }, description: 'Tanggal WIB, inklusif' }
+        - { $ref: '#/components/parameters/page' }
+        - { $ref: '#/components/parameters/limit' }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: '#/components/schemas/AuditLog' } }, meta: { $ref: '#/components/schemas/Meta' } } } } } }
+        '400': { $ref: '#/components/responses/InvalidFilter' }
+        '403': { $ref: '#/components/responses/Forbidden' }
 
   /shifts:
     get:
@@ -667,6 +752,23 @@ paths:
         '200': { $ref: '#/components/responses/SessionOk' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: SESSION_CLOSED }
+  /shift-sessions/{id}/force-finish:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    post:
+      tags: [Sesi shift]
+      summary: Akhiri paksa shift yang lupa ditutup, di mesin mana pun (workorder:approve, P12)
+      description: |
+        Berbeda dari membatalkan WO, hasil produksinya tetap sah: WO menjadi FINISHED dan KPI dikunci.
+        `finishedAt` boleh dimundurkan sampai kejadian terakhir (Shoot, keadaan, NG), agar jam setelah
+        operator pulang tidak ikut dihitung. Tercatat di riwayat WO sebagai FORCE_FINISH beserta alasannya.
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [reason], properties: { reason: { type: string, maxLength: 500 }, finishedAt: { type: string, format: date-time, description: Kosong = sekarang } } } } } }
+      responses:
+        '200': { $ref: '#/components/responses/SessionOk' }
+        '400': { description: REASON_REQUIRED atau VALIDATION_ERROR }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: SESSION_CLOSED }
+        '422': { description: 'INVALID_TIME: di luar rentang; details { earliest, latest }' }
   /shift-sessions/{id}/defects:
     parameters: [{ $ref: '#/components/parameters/id' }]
     post:

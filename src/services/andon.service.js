@@ -4,6 +4,7 @@ import {
 } from '../models/index.js';
 import * as connectionRepo from '../repositories/connection.repository.js';
 import * as oeeService from './oee.service.js';
+import * as overview from './overview.service.js';
 import * as hub from '../realtime/hub.js';
 import { AppError } from '../utils/helpers.js';
 import { HOUR_MS, shiftWindow, planSegments, actualSegments } from './planning.js';
@@ -191,6 +192,7 @@ const quietly = (name, fn) => (...args) => fn(...args).catch((err) => {
 
 /** Shoot baru (bukan kiriman ulang): output mutlak dan CT aktual terakhir. */
 export const publishCycle = quietly('cycle', async ({ machineId, shiftSessionId, output, occurredAt }) => {
+  overview.touch(machineId);
   const machine = await findMachineById(machineId);
   if (!machine || !hub.watching(machine.code)) return;
   hub.andon(machine.code, {
@@ -203,6 +205,7 @@ export const publishCycle = quietly('cycle', async ({ machineId, shiftSessionId,
  * baru juga dikirim sebagai alert:line ke SEMUA layar, termasuk yang menonton mesin lain.
  */
 export const publishState = quietly('state', async ({ machineId, state, since, event, abnormalityId }) => {
+  overview.touch(machineId);
   const machine = await findMachineById(machineId);
   if (!machine) return;
   hub.andon(machine.code, { type: 'state', state, since: new Date(since).toISOString() });
@@ -220,6 +223,7 @@ export const publishState = quietly('state', async ({ machineId, state, since, e
 
 /** Playground mesin itu tersambung atau terputus (join/disconnect /production). */
 export const publishConnection = quietly('connection', async ({ machineId, isConnected }) => {
+  overview.touch(machineId);
   const machine = await findMachineById(machineId);
   if (machine && hub.watching(machine.code)) hub.andon(machine.code, { type: 'connection', isConnected });
 });
@@ -229,6 +233,7 @@ export const publishConnection = quietly('connection', async ({ machineId, isCon
  * (`rows` sudah dihitung refreshHourly) dan seketika setelah input NG.
  */
 export const publishHourly = quietly('hourly', async (machineId, { rows } = {}) => {
+  overview.touch(machineId);
   const machine = await findMachineById(machineId);
   if (!machine || !hub.watching(machine.code)) return;
   const session = await openSession(machineId);

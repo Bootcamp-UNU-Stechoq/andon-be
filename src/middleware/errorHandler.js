@@ -35,6 +35,14 @@ export const errorHandler = (err, req, res, next) => {
   if (err.type === 'entity.parse.failed') {
     return send(res, 400, 'INVALID_JSON', 'Body JSON tidak valid');
   }
+  if (err.type === 'entity.too.large') {
+    return send(res, 413, 'PAYLOAD_TOO_LARGE', 'Ukuran data yang dikirim terlalu besar');
+  }
+  // Error 4xx lain dari Express (misalnya %-encoding rusak di alamat) adalah
+  // kesalahan request, bukan server
+  if (err.status >= 400 && err.status < 500) {
+    return send(res, err.status, 'BAD_REQUEST', 'Request tidak valid');
+  }
 
   // Error tak terduga: catat lengkap di server. req.log dari pino-http membawa
   // reqId, sehingga semua log request ini bisa dikumpulkan

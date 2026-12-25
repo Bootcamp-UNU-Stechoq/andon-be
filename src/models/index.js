@@ -312,9 +312,22 @@ export const RefreshToken = sequelize.define('RefreshToken', {
   userAgent: { type: DataTypes.TEXT },
 }, { ...common, tableName: 'refresh_tokens', updatedAt: false });
 
+// P12: jejak perubahan masterdata dan pengguna (services/audit.service.js)
+export const AuditLog = sequelize.define('AuditLog', {
+  id: { type: DataTypes.BIGINT, primaryKey: true, autoIncrement: true },
+  userId: { type: DataTypes.INTEGER },
+  action: { type: DataTypes.STRING(20), allowNull: false },
+  entity: { type: DataTypes.STRING(30), allowNull: false },
+  entityId: { type: DataTypes.INTEGER, allowNull: false },
+  entityLabel: { type: DataTypes.STRING(150), allowNull: false },
+  changes: { type: DataTypes.JSONB, allowNull: false, defaultValue: [] },
+}, { ...common, tableName: 'audit_logs', updatedAt: false });
+
 // ---------------------------------------------------------------------------
 // Relasi
 // ---------------------------------------------------------------------------
+
+AuditLog.belongsTo(User, { foreignKey: 'userId', as: 'user' });
 
 Role.hasMany(RolePermission, { foreignKey: 'roleId', as: 'permissions' });
 RolePermission.belongsTo(Role, { foreignKey: 'roleId' });

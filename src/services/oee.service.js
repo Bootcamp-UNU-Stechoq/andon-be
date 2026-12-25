@@ -99,19 +99,26 @@ async function scheduleOf(session, transaction) {
 }
 
 /**
- * Total downtime sesi (panel 4.8): abnormality + dandori + kelebihan break di
- * atas jadwal shift. Jeda yang masih berjalan dihitung sampai `now`.
+ * KPI sesi yang sedang berjalan (papan P12), dihitung saat ini tanpa disimpan.
+ * Durasi shift = waktu yang sudah lewat. Jeda yang masih berjalan dihitung sampai `now`.
  */
-export async function shiftDowntimeSec(session, { now = new Date(), transaction } = {}) {
+export async function liveKpi(session, { now = new Date(), transaction } = {}) {
   const totals = await oeeRepo.sessionTotals(session.id, { now, transaction });
   const schedule = await scheduleOf(session, transaction);
-  const { downtimeSec } = computeOee({
+  return rounded(computeOee({
     ...totals,
     shiftSec: totals.elapsedSec,
     // WO tanpa shift: tidak ada jadwal break, break yang terjadi dianggap terjadwal
     scheduledBreakSec: schedule?.scheduledBreakSec ?? totals.actualBreakSec,
-  });
-  return Math.round(downtimeSec);
+  }));
+}
+
+/**
+ * Total downtime sesi (panel 4.8): abnormality + dandori + kelebihan break di
+ * atas jadwal shift.
+ */
+export async function shiftDowntimeSec(session, options) {
+  return Math.round((await liveKpi(session, options)).downtimeSec);
 }
 
 /**

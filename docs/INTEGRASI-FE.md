@@ -191,6 +191,35 @@ Cakupan angka adalah sesi shift yang sedang berjalan (satu WO di satu mesin). Se
 
 Rencana per jam (`planQty`) = (detik kerja sesi di jam itu − break di jam itu) ÷ CT rencana, dibulatkan ke bawah, jadi jam pertama dan jam berjalan lebih kecil dari jam penuh. `downtimeSec` di keadaan penuh = abnormality + dandori + kelebihan break di atas jadwal shift.
 
+### Papan seluruh mesin (P12)
+
+| Arah | Event | Isi |
+| --- | --- | --- |
+| klien → server | `overview:subscribe` | tanpa isi. Ack `{ ok: true, machines: [baris], serverTime }`; tidak memengaruhi langganan `andon:subscribe` |
+| server → klien | `overview:change` | SATU baris utuh, menggantikan baris dengan `machine.id` yang sama; ditambah `serverTime` |
+| klien → server | `overview:unsubscribe` | berhenti menerima papan |
+| klien → server | `andon:unsubscribe` | kode mesin; keluar dari room mesin itu tanpa memutus socket |
+
+Baris (sama dengan `GET /andon/overview`):
+
+```json
+{
+  "machine": { "id": 1, "code": "MC-01", "name": "Press 01", "line": "Line A" },
+  "isConnected": true, "lastSeenAt": "2026-12-28T02:00:00.000Z",
+  "state": "STOP", "since": "2026-12-28T02:10:00.000Z",
+  "abnormality": { "code": "AB-01", "name": "Mold bermasalah" },
+  "session": { "id": 12, "startedAt": "2026-12-28T00:01:00.000Z", "operatorName": "Budi Operator", "shiftName": "Pagi",
+               "output": 431, "ng": 3, "overdue": false, "suggestedFinishAt": "2026-12-28T03:10:00.000Z" },
+  "workOrder": { "id": 7, "number": "PROD-20261228-0001", "partNumber": "P-001", "partName": "Cover A", "plannedQty": 1200, "plannedCtSec": 12 },
+  "lastCtSec": 12.4,
+  "kpi": { "oee": 0.61, "availability": 0.8, "performance": 0.77, "quality": 0.99, "downtimeSec": 900, "insufficientData": false }
+}
+```
+
+Mesin tanpa shift: `state: "IDLE"`, `since` = akhir shift terakhir (atau `null`), `session`, `workOrder`, `lastCtSec`, `kpi` semuanya `null`. Masterdata mesin yang berubah baru terlihat setelah berlangganan ulang.
+
+Server memutus socket (`disconnect` dengan alasan `io server disconnect`) saat akun dinonaktifkan, peran berubah, atau kata sandi diganti. Socket.IO tidak menyambung ulang sendiri untuk alasan ini; panggil `socket.connect()`, dan bila aksesnya memang hilang jawabannya `connect_error` seperti biasa.
+
 ## Laporan Production Analytics (P10)
 
 Semua di `/api/v1/reports`, izin `analytics:read` (Supervisor, Admin). Kontrak lengkap di `/api/docs` (tag **Laporan**). Halaman FE di branch dashboard `feat/p10-production-analytics`.

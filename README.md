@@ -1,6 +1,6 @@
-# Andon Backend · P5–P11
+# Andon Backend · P5–P12
 
-BE untuk dashboard Andon OEE, sesuai modul **P5 · Autentikasi, Hak Akses & Masterdata**, **P6 · Work Order & Playground**, **P7 · Mesin Keadaan & Layanan Ingest**, **P9 · Layanan OEE & Kanal Realtime**, **P10 · Laporan & drill-down**, **P11 · Pengerasan produksi**, dan kontrak API di repo FE (`dashboard-starter`).
+BE untuk dashboard Andon OEE, sesuai modul **P5 · Autentikasi, Hak Akses & Masterdata**, **P6 · Work Order & Playground**, **P7 · Mesin Keadaan & Layanan Ingest**, **P9 · Layanan OEE & Kanal Realtime**, **P10 · Laporan & drill-down**, **P11 · Pengerasan produksi**, penyempurnaan kelas produksi **P12**, dan kontrak API di repo FE (`dashboard-starter`).
 
 Isi:
 
@@ -13,17 +13,19 @@ Isi:
 - P9: layanan OEE (`computeOee`, agregasi per jam dengan raw SQL, tabel `oee_hourly`/`oee_shift`/`oee_daily`, cron 5 menit, penguncian KPI saat finish shift) dan namespace Socket.IO `/andon` (keadaan penuh lalu perubahan bernilai mutlak, peringatan lini `alert:line`, status Playground) untuk layar Andon
 - P10: laporan Production Analytics (produktivitas, Pareto NG, downtime, OEE) dengan satu filter bersama, drill-down berhalaman yang totalnya sama dengan angka batang, breakdown OEE tersimpan vs dihitung ulang, indeks yang diukur dengan EXPLAIN ANALYZE, dan generator data 7 hari
 - P11: konfigurasi per lingkungan yang gagal cepat, migrasi produksi lewat koneksi direct, seeder acuan terpisah dari seeder demo, log JSON (pino) dengan redact dan `reqId`, `/health` dan `/ready`, berhenti rapi saat `SIGTERM`, dan skrip uji asap
+- P12: header keamanan dan batas percobaan login, ganti kata sandi sendiri, audit perubahan masterdata, papan seluruh mesin yang bergerak seketika, ringkasan beranda, akhiri paksa shift yang lupa ditutup, pembersihan harian, Dockerfile, dan CI
 - OpenAPI di `/api/docs`, koleksi Postman, dan suite tes otomatis
 
 Stack: Node.js 20+, Express 5, Sequelize 6, PostgreSQL, Zod, bcryptjs, jsonwebtoken, Socket.IO 4, multer, ExcelJS. ES Module, seperti project P4.
 
-## Progres P02–P11
+## Progres P02–P12
 
 - [Kasus uji dan matriks QA](docs/QA-P02-P06.md) mencakup alur dashboard, autentikasi, masterdata, dan Playground.
 - [Kasus uji P7](docs/QA-P07.md): mesin keadaan, idempotensi, NG, status koneksi, dan SQL pembuktian untuk Playground.
 - [Kasus uji P9](docs/QA-P09.md): rumus OEE dan dataset contoh, pemotongan downtime per jam, penguncian KPI, layar Andon, latensi 20 Shoot, shift malam.
 - [Kasus uji P10](docs/QA-P10.md): filter laporan, Pareto, drill-down = angka batang, breakdown OEE, EXPLAIN ANALYZE sebelum/sesudah indeks.
 - [Kasus uji P11](docs/QA-P11.md): 11 langkah uji asap, urutan rilis produksi, dan apa yang dipantau selama demo.
+- [Kasus uji P12](docs/QA-P12.md): keamanan, audit, papan mesin, akhiri paksa shift, dan pemeriksaan sebelum rilis.
 - [Latihan mandiri P04](latihan/p04/README.md) berisi CRUD produk dan autentikasi dengan database terpisah serta koleksi Postman.
 - Jalankan bersama branch `feat/p02-p06-integrated` di dashboard untuk latihan Vue P03 dan alur tim P05–P06.
 
@@ -106,18 +108,19 @@ src/
                  oee.calc (computeOee, fungsi murni), oee.service (tabel per jam,
                  penguncian KPI, OEE harian), planning (grafik Planning, idle),
                  andon.service (keadaan penuh layar Andon + kiriman perubahan),
-                 report.service (laporan dan drill-down P10)
+                 report.service (laporan dan drill-down P10),
+                 overview.service (papan semua mesin), dashboard.service (beranda), audit.service (P12)
     handlers/    event socket: cycle.handler (shoot), state.handler (state), schemas (Zod per event)
   realtime/      Socket.IO: handshake (socketAuth), namespace /production (dispatcher + antrean per sesi),
                  namespace /andon (layar Andon, P9), hub (kirim ke /andon dari layanan dan cron)
-  workers/       aggregator.js: cron OEE per jam (node-cron, 5 menit)
+  workers/       aggregator.js: cron OEE per jam (node-cron, 5 menit); housekeeping.js: pembersihan harian (P12)
   validators/    schema Zod (aturannya sama dengan form FE)
   constants.js   daftar tetap: kelompok penyebab abnormality, tindakan defect,
                  status dan aksi work order (WO_ACTIONS), keadaan mesin dan
                  tabel transisinya (STATE_RULES)
   controllers/   baca request → panggil service → kirim respons
   routes/        URL + middleware: authenticate → authorize → controller
-  middleware/    authenticate, authorize, validate, reportFilter (filter laporan P10), errorHandler
+  middleware/    authenticate, authorize, validate, reportFilter (filter laporan P10), rateLimit (P12), errorHandler
   logger.js      pino: log JSON, redact token/cookie/kata sandi (P11)
 migrations/    .cjs, dibaca sequelize-cli
 seeders/       reference/ (acuan, juga produksi) dan demo/ (laptop dan staging saja)
@@ -136,6 +139,7 @@ tests/         Vitest + supertest
 | Masterdata | `shifts`, `machines`, `items`, `machine_items`, `abnormalities`, `production_setups`, `defects` | mesin ↔ part yang boleh diproduksi |
 | Rencana | `monthly_plans`, `work_orders`, `work_order_histories` | WO → mesin, part, shift (rencana bulanan opsional); riwayat setiap perubahan status |
 | Produksi | `shift_sessions`, `production_cycles`, `machine_state_logs`, `downtime_logs`, `defect_logs`, `machine_connections`, `ingest_errors`, view `v_cycle_ct` | sesi = satu WO dijalankan sekali; Shoot, log keadaan, jeda, dan NG milik satu sesi |
+| Audit | `audit_logs` | pelaku, data, dan nilai sebelum–sesudah; hanya ditambah |
 | OEE | `oee_hourly`, `oee_shift`, `oee_daily` | per jam per sesi (cron), final per sesi (dikunci saat finish), per mesin per tanggal |
 
 Sesi dan tabel fakta produksi menyimpan salinan konteks laporan (`production_date` WIB, `shift_id`, `item_id`, `machine_id`; P10). Semua waktu UTC (`timestamptz`); tanggal produksi selalu WIB.
@@ -147,7 +151,7 @@ Dokumentasi lengkap dan bisa dicoba: `/api/docs` (OpenAPI, `docs/openapi.yaml`).
 | Namespace | Klien → server (ack) | Server → klien |
 | --- | --- | --- |
 | `/production` (izin `production:operate`) | `join`, `shoot`, `state` | - |
-| `/andon` (izin `andon:read`) | `andon:subscribe` (keadaan penuh) | `andon:change` (`cycle`, `state`, `hourly`, `connection`), `alert:line` |
+| `/andon` (izin `andon:read`) | `andon:subscribe` (keadaan penuh), `andon:unsubscribe`, `overview:subscribe` (semua mesin), `overview:unsubscribe` | `andon:change` (`cycle`, `state`, `hourly`, `connection`), `overview:change`, `alert:line` |
 
 `GET /health` dan `GET /ready` ada di akar server, tanpa login (bagian P11). Endpoint REST lainnya semua di `/api/v1`. Respons sukses `{ data }` atau `{ data, meta }`; error `{ error: { code, message, details } }`.
 
@@ -155,6 +159,10 @@ Dokumentasi lengkap dan bisa dicoba: `/api/docs` (OpenAPI, `docs/openapi.yaml`).
 | --- | --- | --- |
 | POST | `/auth/login`, `/auth/refresh`, `/auth/logout` | - |
 | GET | `/auth/me` | login |
+| POST | `/auth/change-password` (P12) | login |
+| GET | `/dashboard` (P12) | `analytics:read` |
+| GET | `/andon/overview` (P12) | `andon:read` |
+| GET | `/audit-logs?entity=&entityId=&userId=&from=&to=` (P12) | `audit:read` |
 | GET | `/{shifts,items,abnormalities,production-setups,defects,roles}` dan `/:id` | `masterdata:read` |
 | GET | `/machines`, `/machines/:id` | `masterdata:read` atau `andon:read` |
 | GET | `/users`, `/users/:id` | `user:read` (berisi email dan NIK semua orang) |
@@ -166,6 +174,7 @@ Dokumentasi lengkap dan bisa dicoba: `/api/docs` (OpenAPI, `docs/openapi.yaml`).
 | GET | `/monthly-plans?month=`, `/monthly-plans/template` | `workorder:write` |
 | POST | `/monthly-plans/preview`, `/monthly-plans/commit` (multipart `file` + `month`) | `workorder:write` |
 | GET, POST | `/shift-sessions` (`?open=true`), `/shift-sessions/:id`, `/shift-sessions/:id/finish` | `production:operate`, hanya mesin yang dipegang |
+| POST | `/shift-sessions/:id/force-finish` (P12) | `workorder:approve`, semua mesin |
 | POST | `/shift-sessions/:id/defects` (input NG, P7) | `production:operate`, hanya mesin yang dipegang |
 | GET | `/reports/{productivity,defects,downtime,oee}` dan drill-down-nya (P10) | `analytics:read` |
 
@@ -176,9 +185,9 @@ Aturan per entitas:
 | Entitas | Aturan |
 | --- | --- |
 | Shift | Jam antarshift aktif tidak bertumpang tindih, termasuk lintas tengah malam |
-| Pengguna | NIK dan email unik (tanpa peduli huruf besar/kecil). Ganti kata sandi = semua sesi lama dicabut |
+| Pengguna | NIK dan email unik (tanpa peduli huruf besar/kecil). Ganti kata sandi = semua sesi lama dicabut dan socket diputus. Admin tidak bisa menonaktifkan akun atau mengubah perannya sendiri (`SELF_LOCKOUT`) |
 | Peran | Tidak bisa dinonaktifkan selama dipakai pengguna aktif |
-| Item, Mesin | Part number dan kode mesin unik; cycle time > 0. Mesin menyimpan `itemIds` (tabel `machine_items`) |
+| Item, Mesin | Part number dan kode mesin unik; cycle time > 0. Mesin menyimpan `itemIds` (tabel `machine_items`) dan tidak bisa dinonaktifkan selama shift berjalan (`MACHINE_IN_USE`) |
 | Abnormality | `causeGroup`: `MAN`, `MACHINE`, `MATERIAL`, `METHOD`, `ENVIRONMENT` |
 | Defect | `action`: `REWORK`, `SCRAP` |
 | Setup produksi | `standardMinutes` > 0 |
@@ -433,6 +442,46 @@ Sesuai modul **P11 · Pengerasan produksi**. Kasus uji dan 11 langkah uji asap d
 - **Kesehatan** (`src/services/health.service.js`): `/health` selalu 200 bila proses hidup; `/ready` memeriksa `SELECT 1` dan putaran cron terakhir (lebih dari 10 menit = `stale`), 503 `degraded` bila ada yang gagal. Cron menjalankan satu putaran saat aplikasi menyala agar `/ready` langsung sehat setelah rilis. Instance dengan `OEE_CRON=off` melaporkan `aggregation: off` dan tetap sehat.
 - **Berhenti rapi** (`server.js`): `SIGTERM`/`SIGINT` → cron berhenti → `io.close()` (socket diputus, HTTP berhenti menerima koneksi baru) → `sequelize.close()` → keluar; dipaksa keluar setelah 10 detik.
 
+## P12: kelas produksi
+
+Kasus uji di [`docs/QA-P12.md`](docs/QA-P12.md).
+
+**Perlu diketahui saat memperbarui dari P11:**
+
+- Jalankan migrasi `20261228000001-p12-audit` (tabel `audit_logs`, izin `audit:read` untuk Admin).
+- Produksi sekarang **memeriksa sertifikat TLS basis data**. NeonDB dan host terkelola dengan sertifikat publik tidak perlu apa-apa; server dengan sertifikat buatan sendiri butuh `DB_SSL_VERIFY=off`.
+- `/api/docs` **mati di produksi**; nyalakan dengan `API_DOCS=on` bila memang dibutuhkan.
+- `TRUST_PROXY` bawaan 1 di produksi. Bila request lewat rewrite Vercel lalu proxy host BE, isi 2; tanpa itu semua pengguna terlihat datang dari IP Vercel.
+
+### Keamanan
+
+- **Header** (`helmet`), kompresi, dan `Cache-Control: no-store` untuk semua jawaban `/api/v1`.
+- **Batas percobaan login** (`src/middleware/rateLimit.js`): 10 kali gagal per email+IP dan 100 per IP dalam 15 menit → `429 TOO_MANY_ATTEMPTS`. Login yang berhasil tidak dihitung, jadi banyak tablet di satu IP pabrik tidak saling mengunci. Hitungan ada di memori satu proses.
+- **Ganti kata sandi sendiri**: `POST /auth/change-password` mencabut semua sesi, termasuk perangkat lain, lalu memberi sesi baru ke pemanggil.
+- **Socket mengikuti hak akses**: izin socket hanya diperiksa saat menyambung, jadi saat akun dinonaktifkan, perannya berubah, atau kata sandinya diganti, server memutus semua socket-nya. FE menyambung ulang dan izinnya diperiksa lagi.
+- **Audit** (`src/services/audit.service.js`): setiap buat dan ubah masterdata dicatat di transaksi yang sama lewat `crud.factory`, berisi pelaku dan nilai sebelum–sesudah. Kata sandi hanya dicatat bahwa ia berubah.
+
+### Papan seluruh mesin dan beranda
+
+`GET /andon/overview` dan socket `overview:subscribe` memberi satu baris per mesin aktif: keadaan, abnormality, WO, output, KPI berjalan, dan status Playground. Perubahan dikirim sebagai satu baris utuh (`overview:change`), digabung maksimal satu kali per 300 ms per mesin, dan hanya dihitung bila ada papan yang terbuka. `GET /dashboard` memberi produksi hari ini (termasuk shift berjalan) dan OEE tujuh hari dari shift yang sudah terkunci.
+
+### Shift yang lupa ditutup
+
+Sesi yang tidak di-finish menahan mesin (`MACHINE_BUSY`) dan terus menambah waktu. Papan menandainya `overdue` 2 jam setelah jam selesai shift (atau 12 jam setelah mulai). Supervisor mengakhirinya lewat `POST /shift-sessions/:id/force-finish` dengan alasan. Waktu selesai boleh dimundurkan sampai kejadian terakhir; `suggestedFinishAt` berisi sarannya. Berbeda dari membatalkan WO, hasil produksinya tetap sah dan KPI-nya dikunci.
+
+### Operasional
+
+- **Pembersihan harian** 02.30 WIB (`src/workers/housekeeping.js`): refresh token yang kedaluwarsa lebih dari 30 hari dan `ingest_errors` lebih dari 90 hari. Data produksi, KPI, riwayat WO, dan audit tidak pernah dihapus. Berjalan bersama cron OEE (`OEE_CRON`).
+- **Batas waktu query** 30 detik (`DB_QUERY_TIMEOUT_MS`), dihitung di sisi aplikasi karena PgBouncer menolak parameter `statement_timeout`.
+- **Error yang lolos** (`uncaughtException`, `unhandledRejection`) dicatat `fatal`, layanan ditutup rapi, proses keluar kode 1 agar host menyalakan yang baru.
+- **Docker**: `docker build -t andon-backend .` untuk aplikasi, `--target migrate` untuk migrasi. Berjalan sebagai pengguna `node`, `HEALTHCHECK` ke `/health`.
+- **CI** (`.gitlab-ci.yml`): seluruh tes dengan PostgreSQL 16, dan `npm audit` untuk dependensi produksi (gagal bila ada temuan high).
+
+### Batas yang diketahui
+
+- Batas login, antrean event, dan kiriman `/andon` ada di memori satu proses. Lebih dari satu instance butuh Redis (store `express-rate-limit` dan adapter Socket.IO).
+- `npm audit` masih melaporkan temuan *moderate* `uuid` lewat Sequelize dan ExcelJS. Celahnya ada di uuid v3/v5/v6 dengan argumen `buf`, yang tidak dipakai di sini.
+
 ## Keputusan teknis
 
 Alasan di balik pilihan utama (bahan tanya jawab panel P12):
@@ -483,6 +532,7 @@ Lihat `.env.example`. Yang perlu diperhatikan:
 - `COOKIE_SECURE`: bila kosong, otomatis `true` saat `NODE_ENV=production` dan `false` selain itu.
 - `OEE_CRON`: `off` mematikan cron OEE per jam. Cron hanya boleh berjalan di satu instance.
 - `OEE_TARGET`: target OEE di kartu laporan, pecahan 0–1 (bawaan `0.85`).
+- `TRUST_PROXY`, `DB_SSL_VERIFY`, `DB_QUERY_TIMEOUT_MS`, `API_DOCS`, `LOGIN_MAX_ATTEMPTS`, `INGEST_ERROR_RETENTION_DAYS`: lihat bagian P12; semuanya boleh kosong.
 
 ## Rilis staging dan produksi
 

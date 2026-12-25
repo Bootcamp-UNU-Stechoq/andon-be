@@ -91,7 +91,7 @@ describe('Autentikasi', () => {
     const res = await api.get('/api/v1/auth/me').set(bearer(operator.token));
     expect(res.status).toBe(200);
     expect(res.body.data).toEqual({
-      id: 3, name: 'Budi Operator', role: 'Operator',
+      id: 3, name: 'Budi Operator', email: 'operator@contoh.id', nik: '10003', role: 'Operator',
       permissions: ['masterdata:read', 'production:operate', 'workorder:read'],
     });
   });

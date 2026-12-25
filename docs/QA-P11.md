@@ -10,7 +10,7 @@ Kasus uji konfigurasi, log, kesehatan, dan uji asap setelah rilis. Kolom "Otomat
 | 2 | `NODE_ENV=production` tanpa `CORS_ORIGIN` | Aplikasi menolak menyala | `tests/env.test.js` |
 | 3 | Produksi tanpa `COOKIE_SECURE` | Cookie refresh token `Secure` | `tests/env.test.js`; `npm run smoke` ke URL `https://` |
 | 4 | `MIGRATING=1 NODE_ENV=production` tanpa `DATABASE_URL_DIRECT` | sequelize-cli berhenti dengan pesan jelas | manual |
-| 5 | Seeder acuan saja, dua kali | Hanya peran, 20 izin, Admin, Display; tanpa mesin/WO; jalankan ulang tidak error | manual (basis data kosong, lihat di bawah) |
+| 5 | Seeder acuan saja, dua kali | Hanya peran, 21 izin (20 sebelum P12), Admin, Display; tanpa mesin/WO; jalankan ulang tidak error | manual (basis data kosong, lihat di bawah) |
 | 6 | Seeder acuan di produksi tanpa `SEED_ADMIN_PASSWORD` | Berhenti sebelum menulis apa pun | manual |
 | 7 | Seeder demo dengan `NODE_ENV=production` | Ditolak: "Seeder demo tidak boleh dijalankan di produksi" | manual |
 | 8 | `GET /health` | 200 tanpa login | `tests/p11.test.js` |

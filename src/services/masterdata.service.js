@@ -5,9 +5,10 @@ import { shiftsOverlap } from './shiftTime.js';
 import * as userRepo from '../repositories/user.repository.js';
 import * as machineRepo from '../repositories/machine.repository.js';
 import * as tokenService from './token.service.js';
+import * as hub from '../realtime/hub.js';
 import { AppError } from '../utils/helpers.js';
 import {
-  Shift, Machine, Item, Abnormality, ProductionSetup, Defect, Role, User,
+  Shift, Machine, Item, Abnormality, ProductionSetup, Defect, Role, User, ShiftSession,
 } from '../models/index.js';
 import {
   shiftSchema, machineSchema, itemSchema, abnormalitySchema, productionSetupSchema,
@@ -50,6 +51,7 @@ async function assertNoOverlap(shift, selfId, transaction) {
 
 export const shiftService = crud(Shift, {
   label: 'Shift',
+  entity: 'shifts',
   schema: shiftSchema,
   searchFields: ['name'],
   unique: [{ field: 'name', ...taken('SHIFT_NAME_TAKEN', 'Nama shift') }],
@@ -80,6 +82,7 @@ async function assertItems(data, t) {
 
 export const machineService = crud(Machine, {
   label: 'Mesin',
+  entity: 'machines',
   schema: machineSchema,
   searchFields: ['code', 'name', 'line'],
   unique: [{ field: 'code', ...taken('MACHINE_CODE_TAKEN', 'Kode mesin') }],
@@ -87,11 +90,17 @@ export const machineService = crud(Machine, {
   present: presentMachine,
   beforeCreate: (data, t) => assertItems(data, t),
   beforeUpdate: (row, data, t) => assertItems(data, t),
+  // Mesin nonaktif hilang dari papan Andon, padahal sesinya masih menerima Shoot
+  beforeDeactivate: async (row, t) => {
+    const open = await ShiftSession.count({ where: { machineId: row.id, finishedAt: null }, transaction: t });
+    if (open > 0) throw new AppError(409, 'MACHINE_IN_USE', 'Mesin sedang menjalankan shift. Akhiri shift lebih dulu');
+  },
   afterSave: (row, data, t) => machineRepo.replaceItemIds(row.id, data.itemIds, { transaction: t }),
 });
 
 export const itemService = crud(Item, {
   label: 'Item',
+  entity: 'items',
   schema: itemSchema,
   searchFields: ['partNumber', 'partName'],
   unique: [{ field: 'partNumber', ...taken('ITEM_PART_NUMBER_TAKEN', 'Part number') }],
@@ -99,6 +108,7 @@ export const itemService = crud(Item, {
 
 export const abnormalityService = crud(Abnormality, {
   label: 'Abnormality',
+  entity: 'abnormalities',
   schema: abnormalitySchema,
   searchFields: ['code', 'name'],
   unique: [{ field: 'code', ...taken('ABNORMALITY_CODE_TAKEN', 'Kode abnormality') }],
@@ -106,6 +116,7 @@ export const abnormalityService = crud(Abnormality, {
 
 export const productionSetupService = crud(ProductionSetup, {
   label: 'Setup produksi',
+  entity: 'production-setups',
   schema: productionSetupSchema,
   searchFields: ['code', 'name'],
   unique: [{ field: 'code', ...taken('PRODUCTION_SETUP_CODE_TAKEN', 'Kode setup produksi') }],
@@ -113,6 +124,7 @@ export const productionSetupService = crud(ProductionSetup, {
 
 export const defectService = crud(Defect, {
   label: 'Defect',
+  entity: 'defects',
   schema: defectSchema,
   searchFields: ['code', 'name'],
   unique: [{ field: 'code', ...taken('DEFECT_CODE_TAKEN', 'Kode defect') }],
@@ -124,6 +136,7 @@ export const defectService = crud(Defect, {
 
 export const roleService = crud(Role, {
   label: 'Peran',
+  entity: 'roles',
   schema: roleSchema,
   searchFields: ['name'],
   unique: [{ field: 'name', ...taken('ROLE_NAME_TAKEN', 'Nama peran') }],
@@ -165,6 +178,7 @@ async function hashPassword(data) {
 
 export const userService = crud(User, {
   label: 'Pengguna',
+  entity: 'users',
   schema: userCreateSchema,
   updateSchema: userUpdateSchema,
   searchFields: ['nik', 'name', 'email'],
@@ -179,7 +193,12 @@ export const userService = crud(User, {
     await assertReferences(data, t);
     await hashPassword(data);
   },
-  beforeUpdate: async (row, data, t) => {
+  beforeUpdate: async (row, data, t, actor) => {
+    // Admin tidak bisa mengunci dirinya sendiri di luar: selalu tersisa
+    // setidaknya satu admin aktif, yaitu yang sedang melakukan perubahan
+    if (actor?.sub === row.id && (!data.isActive || data.roleId !== row.roleId)) {
+      throw new AppError(409, 'SELF_LOCKOUT', 'Anda tidak bisa menonaktifkan akun atau mengubah peran Anda sendiri');
+    }
     await assertReferences(data, t);
     await hashPassword(data);
   },
@@ -188,5 +207,10 @@ export const userService = crud(User, {
     // Kata sandi diganti: semua sesi lama dicabut, sehingga siapa pun yang
     // memegang refresh token lama harus login dengan kata sandi baru
     if (data.passwordHash) await tokenService.revokeAllForUser(row.id, { transaction: t });
+  },
+  // Izin socket hanya diperiksa saat menyambung. Putuskan agar diperiksa ulang;
+  // akun nonaktif ditolak, yang lain tersambung kembali dengan izin baru
+  afterCommit: (row, data, changes) => {
+    if (changes.some(({ field }) => ['isActive', 'roleId', 'password'].includes(field))) hub.disconnectUser(row.id);
   },
 });

@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import cors from 'cors';
+import helmet from 'helmet';
+import compression from 'compression';
 import cookieParser from 'cookie-parser';
 import swaggerUi from 'swagger-ui-express';
 import YAML from 'yaml';
@@ -16,11 +18,16 @@ import workOrderRoutes from './routes/workOrder.routes.js';
 import monthlyPlanRoutes from './routes/monthlyPlan.routes.js';
 import shiftSessionRoutes from './routes/shiftSession.routes.js';
 import reportRoutes from './routes/report.routes.js';
+import dashboardRoutes from './routes/dashboard.routes.js';
+import andonRoutes from './routes/andon.routes.js';
+import auditLogRoutes from './routes/auditLog.routes.js';
 import { notFound, errorHandler } from './middleware/errorHandler.js';
 
 // Aplikasi dibuat di berkas terpisah dari server.js agar bisa dipakai tes
 // (supertest) tanpa membuka port.
 const app = express();
+// req.ip = IP klien sebenarnya, bukan IP proxy (TRUST_PROXY)
+app.set('trust proxy', config.trustProxy);
 
 // Satu baris log per request (P11). Setiap request mendapat reqId; req.log
 // membawanya ke log lain di request yang sama. Header Authorization dan
@@ -37,6 +44,12 @@ app.use(pinoHttp({
   customLogLevel: (req, res, err) => (err || res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info'),
 }));
 
+// Header keamanan (P12): nosniff, HSTS, frame-ancestors, dan CSP. Isi bawaan
+// helmet cukup karena server ini hanya mengirim JSON (dan Swagger UI, yang
+// skripnya dari berkas sendiri).
+app.use(helmet());
+app.use(compression());
+
 app.use(cors({
   // Daftar origin FE dari CORS_ORIGIN. Peramban menolak '*' bila credentials aktif.
   origin: config.corsOrigins,
@@ -49,11 +62,23 @@ app.use(cookieParser());
 
 app.use(healthRoutes);
 
-const spec = YAML.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'docs', 'openapi.yaml'), 'utf8'));
-app.use('/api/docs', swaggerUi.serve, swaggerUi.setup(spec));
+if (config.apiDocs) {
+  const spec = YAML.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'docs', 'openapi.yaml'), 'utf8'));
+  app.use('/api/docs', swaggerUi.serve, swaggerUi.setup(spec));
+}
+
+// Jawaban API berisi data pengguna dan angka yang terus berubah: jangan
+// disimpan peramban atau proxy
+app.use('/api/v1', (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+});
 
 app.use('/api/v1/auth', authRoutes);
 app.use('/api/v1/reports', reportRoutes);
+app.use('/api/v1/dashboard', dashboardRoutes);
+app.use('/api/v1/andon', andonRoutes);
+app.use('/api/v1/audit-logs', auditLogRoutes);
 app.use('/api/v1', masterdataRoutes);
 app.use('/api/v1/work-orders', workOrderRoutes);
 app.use('/api/v1/monthly-plans', monthlyPlanRoutes);
