@@ -88,6 +88,8 @@ Work order contoh P6 (tanggal 23 Nov 2026) untuk kelas: tiga `APPROVED` di mesin
 | `npm run db:seed:p6` | Tambah work order contoh P6 saja; aman diulang (untuk basis data yang sudah di-seed di P5) |
 | `npm run contoh:rencana` | Buat ulang berkas rencana contoh di `docs/contoh/` |
 | `npm run data:laporan` | Data produksi tiruan 7 hari sampai kemarin (MC-01, MC-02, Pagi + Malam, sudah dikunci) untuk halaman Analitik; `-- 2026-12-01 14` untuk tanggal dan jumlah hari lain. Aman diulang (WO `DEMO-…` lama dihapus dulu) |
+| `npm run demo:siap` | Kembalikan basis data lokal ke kondisi awal demo; aman diulang. Lihat [`docs/DEMO.md`](docs/DEMO.md) |
+| `npm run demo:simulasi` | Jalankan MC-03 seperti operator sungguhan agar Andon bergerak; Ctrl+C untuk berhenti |
 | `npm run explain:laporan` | EXPLAIN ANALYZE query drill-down utama; `-- <tanggal> <id mesin>` |
 | `npm run db:reset` | Ulang dari nol |
 
@@ -126,7 +128,8 @@ migrations/    .cjs, dibaca sequelize-cli
 seeders/       reference/ (acuan, juga produksi) dan demo/ (laptop dan staging saja)
 docs/          openapi.yaml, INTEGRASI-FE.md, contoh/ (berkas rencana bulanan untuk kelas)
 scripts/       buat-contoh-rencana.js, buat-data-laporan.js (+ lib/dataLaporan.js), explain-laporan.js,
-               smoke.js (uji asap setelah rilis)
+               smoke.js (uji asap setelah rilis),
+               siapkan-demo.js (+ lib/demo.js), simulasi-mesin.js
 postman/       koleksi + environment
 tests/         Vitest + supertest
 ```

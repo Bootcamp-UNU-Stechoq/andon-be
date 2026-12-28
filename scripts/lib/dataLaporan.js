@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { Op } from 'sequelize';
 import {
   sequelize, Machine, Shift, User, MachineItem, Item, Abnormality, ProductionSetup, Defect,
-  WorkOrder, ShiftSession, MachineStateLog, DowntimeLog, ProductionCycle, DefectLog, OeeShift, OeeDaily,
+  WorkOrder, WorkOrderHistory, UserMachine, ShiftSession, MachineStateLog, DowntimeLog, ProductionCycle, DefectLog, OeeShift, OeeDaily,
 } from '../../src/models/index.js';
 import { shiftWindow } from '../../src/services/planning.js';
 import { reportContext } from '../../src/services/machineState.js';
@@ -102,6 +102,32 @@ function timeline(rand, { start, end, breakMinutes, setups, abnormalities }) {
   return segments;
 }
 
+/** Riwayat status sampai APPROVED; langkah berikutnya ditambahkan pemanggil. */
+const HISTORY_STEPS = [
+  ['CREATE', null, 'DRAFT'],
+  ['SUBMIT', 'DRAFT', 'WAITING_APPROVAL'],
+  ['APPROVE', 'WAITING_APPROVAL', 'APPROVED'],
+];
+
+/**
+ * WO tiruan beserta riwayat statusnya, agar halaman detailnya terisi seperti
+ * WO sungguhan. `at` = waktu WO dibuat; langkah berikutnya berjarak 5 menit.
+ */
+export async function createWorkOrder(values, { at, userId = null, extraHistory = [], transaction }) {
+  const workOrder = await WorkOrder.create({ ...values, createdAt: new Date(at) }, { transaction });
+  const reached = ['DRAFT', 'WAITING_APPROVAL'].indexOf(values.status);
+  const steps = HISTORY_STEPS.slice(0, reached < 0 ? HISTORY_STEPS.length : reached + 1)
+    .map(([action, fromStatus, toStatus], i) => ({ action, fromStatus, toStatus, userId, createdAt: new Date(at + i * 5 * MIN) }));
+  await WorkOrderHistory.bulkCreate(
+    [...steps, ...extraHistory].map((row) => ({ ...row, workOrderId: workOrder.id })),
+    { transaction },
+  );
+  return workOrder;
+}
+
+export const workOrderNumber = (prefix, productionDate, machine, shift) => (
+  `${prefix}-${productionDate.replaceAll('-', '')}-${machine.code}-${shift.id}`);
+
 const DOWNTIME_TYPE = { STOP: 'ABNORMALITY', BREAK: 'BREAK', SETUP: 'SETUP' };
 
 /**
@@ -112,17 +138,21 @@ const DOWNTIME_TYPE = { STOP: 'ABNORMALITY', BREAK: 'BREAK', SETUP: 'SETUP' };
  * @param {string[]} options.shifts     nama shift
  * @param {string}   options.prefix     awalan nomor WO, penanda data tiruan
  * @param {number}   options.seed
+ * @param {number}   options.now        shift yang belum selesai pada waktu ini tidak dibuat
+ * @param {string[]} options.running    kode mesin yang shift berjalannya dibuat sebagai sesi TERBUKA
  */
 export async function generateReportData({
   from, days = 7, machines = ['MC-01', 'MC-02'], shifts = ['Pagi', 'Malam'], prefix = 'DEMO', seed = 10,
+  now = Infinity, running = [],
 } = {}) {
   const rand = random(seed);
   await removeReportData(prefix);
 
-  const [machineRows, shiftRows, operator, setups, abnormalities, defects] = await Promise.all([
+  const [machineRows, shiftRows, defaultOperator, supervisor, setups, abnormalities, defects] = await Promise.all([
     Machine.findAll({ where: { code: machines }, order: [['code', 'ASC']] }),
     Shift.findAll({ where: { name: shifts }, order: [['startTime', 'ASC']] }),
     User.findOne({ where: { email: 'operator@contoh.id' } }),
+    User.findOne({ where: { email: 'supervisor@contoh.id' } }),
     ProductionSetup.findAll({ where: { isActive: true }, order: [['id', 'ASC']] }),
     Abnormality.findAll({ where: { isActive: true }, order: [['id', 'ASC']] }),
     Defect.findAll({ where: { isActive: true }, order: [['id', 'ASC']] }),
@@ -131,11 +161,14 @@ export async function generateReportData({
   if (shiftRows.length !== shifts.length) throw new Error(`Shift tidak lengkap: ${shifts.join(', ')}`);
 
   const itemsOf = new Map();
+  const operatorOf = new Map(); // operator yang memegang mesin itu
   for (const machine of machineRows) {
     const links = await MachineItem.findAll({ where: { machineId: machine.id }, order: [['itemId', 'ASC']] });
     const items = await Item.findAll({ where: { id: links.map((link) => link.itemId), isActive: true }, order: [['id', 'ASC']] });
     if (!items.length) throw new Error(`Mesin ${machine.code} belum punya part aktif`);
     itemsOf.set(machine.id, items);
+    const holders = (await UserMachine.findAll({ where: { machineId: machine.id }, order: [['userId', 'ASC']] })).map((row) => row.userId);
+    operatorOf.set(machine.id, holders.length && !holders.includes(defaultOperator?.id) ? holders[0] : defaultOperator?.id ?? null);
   }
 
   const summary = { sessions: 0, cycles: 0, downtime: 0, defects: 0 };
@@ -146,8 +179,13 @@ export async function generateReportData({
       const items = itemsOf.get(machine.id);
       const item = items[day % items.length];
       for (const shift of shiftRows) {
+        const window = shiftWindow(productionDate, shift);
+        const open = window.end > now;
+        if (open && (window.start >= now || !running.includes(machine.code))) continue;
         const counts = await generateSession(rand, {
-          prefix, productionDate, machine, shift, item, operator, setups, abnormalities, defects,
+          prefix, productionDate, machine, shift, item, setups, abnormalities, defects,
+          operatorId: operatorOf.get(machine.id), supervisorId: supervisor?.id ?? null,
+          start: window.start, end: open ? now : window.end, open,
         });
         summary.sessions += 1;
         summary.cycles += counts.cycles;
@@ -159,40 +197,61 @@ export async function generateReportData({
   return summary;
 }
 
-async function generateSession(rand, { prefix, productionDate, machine, shift, item, operator, setups, abnormalities, defects }) {
-  const { start, end } = shiftWindow(productionDate, shift);
+/** Shift berjalan: jeda hanya sampai 15 menit terakhir, lalu RUNNING sampai sekarang. */
+function openTimeline(rand, { start, end, breakMinutes, setups, abnormalities }) {
+  const stopsEnd = end - 15 * MIN;
+  if (stopsEnd - start < 60 * MIN) return [{ state: 'RUNNING', start, end }];
+  const segments = timeline(rand, { start, end: stopsEnd, breakMinutes, setups, abnormalities });
+  if (segments.at(-1).state === 'RUNNING') segments.at(-1).end = end;
+  else segments.push({ state: 'RUNNING', start: stopsEnd, end });
+  return segments;
+}
+
+async function generateSession(rand, {
+  prefix, productionDate, machine, shift, item, setups, abnormalities, defects, operatorId, supervisorId, start, end, open,
+}) {
   const ctSec = Number(item.plannedCtSec);
-  const availableSec = (end - start) / 1000 - shift.breakMinutes * 60;
-  const segments = timeline(rand, { start, end, breakMinutes: shift.breakMinutes, setups, abnormalities });
+  const window = shiftWindow(productionDate, shift);
+  const availableSec = (window.end - window.start) / 1000 - shift.breakMinutes * 60;
+  const segments = (open ? openTimeline : timeline)(rand, { start, end, breakMinutes: shift.breakMinutes, setups, abnormalities });
 
   return sequelize.transaction(async (transaction) => {
-    const workOrder = await WorkOrder.create({
-      number: `${prefix}-${productionDate.replaceAll('-', '')}-${machine.code}-${shift.id}`,
+    const workOrder = await createWorkOrder({
+      number: workOrderNumber(prefix, productionDate, machine, shift),
       productionDate,
       shiftId: shift.id,
       machineId: machine.id,
       itemId: item.id,
       planQty: Math.floor(availableSec / ctSec),
       plannedCtSec: ctSec,
-      status: 'FINISHED',
-    }, { transaction });
+      status: open ? 'IN_PROGRESS' : 'FINISHED',
+    }, {
+      at: start - DAY_MS / 2,
+      userId: supervisorId,
+      extraHistory: [
+        { action: 'START', fromStatus: 'APPROVED', toStatus: 'IN_PROGRESS', userId: operatorId, createdAt: new Date(start) },
+        ...(open ? [] : [{ action: 'FINISH', fromStatus: 'IN_PROGRESS', toStatus: 'FINISHED', userId: operatorId, createdAt: new Date(end) }]),
+      ],
+      transaction,
+    });
     const session = await ShiftSession.create({
       workOrderId: workOrder.id,
       machineId: machine.id,
-      operatorId: operator?.id ?? null,
+      operatorId,
       startedAt: new Date(start),
-      finishedAt: new Date(end),
-      state: 'IDLE',
-      stateSince: new Date(end),
+      finishedAt: open ? null : new Date(end),
+      state: open ? 'RUNNING' : 'IDLE',
+      stateSince: new Date(open ? segments.at(-1).start : end),
       productionDate,
       shiftId: shift.id,
       itemId: item.id,
     }, { transaction });
     const context = reportContext(session);
 
-    const logs = await MachineStateLog.bulkCreate(segments.map((segment) => ({
+    // Segmen terakhir sesi terbuka masih berjalan
+    const logs = await MachineStateLog.bulkCreate(segments.map((segment, i) => ({
       machineId: machine.id, shiftSessionId: session.id, state: segment.state,
-      startedAt: new Date(segment.start), endedAt: new Date(segment.end),
+      startedAt: new Date(segment.start), endedAt: open && i === segments.length - 1 ? null : new Date(segment.end),
     })), { transaction, returning: true });
 
     const downtime = segments.filter((segment) => segment.state !== 'RUNNING').map((segment) => ({
@@ -238,15 +297,15 @@ async function generateSession(rand, { prefix, productionDate, machine, shift, i
         shiftSessionId: session.id,
         defectId: defects[Math.floor(rand() * defects.length)].id,
         qty,
-        reportedBy: operator?.id ?? null,
+        reportedBy: operatorId,
         occurredAt: new Date(start + Math.round(rand() * (end - start))),
       });
       ngLeft -= qty;
     }
     await DefectLog.bulkCreate(defectRows, { transaction });
 
-    // KPI dikunci dengan fungsi yang sama dengan finish shift
-    await oeeService.lockShift(session, { transaction });
+    // KPI dikunci dengan fungsi yang sama dengan finish shift; sesi terbuka dihitung cron
+    if (!open) await oeeService.lockShift(session, { transaction });
     return { cycles: cycles.length, downtime: downtime.length, defects: defectRows.length };
   });
 }
