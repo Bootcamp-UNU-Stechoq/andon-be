@@ -1,3 +1,4 @@
+import pg from 'pg';
 import { Sequelize } from 'sequelize';
 import config from './env.js';
 
@@ -12,6 +13,9 @@ const ssl = config.env === 'production' || /sslmode=require/.test(config.databas
 // batas koneksi basis data saat ada beberapa instance.
 const sequelize = new Sequelize(config.databaseUrl, {
   dialect: 'postgres',
+  // Sequelize memuat pg lewat require() dinamis yang tidak terlacak bundler
+  // Vercel; impor statis memastikan pg ikut terkirim ke /var/task
+  dialectModule: pg,
   timezone: '+00:00',
   logging: false,
   ...(config.env === 'production' && { pool: { max: 5, idle: 10000 } }),

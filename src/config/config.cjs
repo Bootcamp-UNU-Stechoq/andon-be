@@ -11,7 +11,7 @@ const base = {
 // DB_SSL_VERIFY=off (sama dengan src/config/env.js)
 const verify = !process.env.DB_SSL_VERIFY || process.env.DB_SSL_VERIFY === 'on';
 const ssl = (url) => (url && /sslmode=require/.test(url)
-  ? { dialectOptions: { ssl: { require: true, rejectUnauthorized: verify } } }
+  ? { dialectOptions: { ssl: { require: true, rejectUnauthorized: verify } }, dialectModule: require('pg') }
   : {});
 
 module.exports = {
